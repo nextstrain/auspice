@@ -1,0 +1,62 @@
+/**
+ * Rules used by both the full Auspice app and the embed (`src/embed/`).
+ *
+ * Every rule here must work unmodified when this file is wrapped in an
+ * `@scope (<container>) { … }` block by a page embedding Auspice. Under
+ * `@scope`, a selector without `:scope` only matches elements inside the
+ * scope root, so selectors on `html`, `body` or `:root` silently match
+ * nothing there. Page-level rules like those belong in `global.css` (app only),
+ * with a rewritten equivalent in `src/embed/embed.css` if the embed needs one.
+ */
+
+/*
+links
+*/
+a, .link {
+  color: #5097BA;
+  text-decoration: none;
+  cursor: pointer;
+  font-family: "Lato", "Helvetica Neue", "Helvetica", "sans-serif";
+  font-weight: 400;
+  font-size: 94%;
+}
+
+/* from Bootstrap */
+table {
+  border-collapse: collapse;
+  border-spacing: 0;
+}
+
+td,
+th {
+  padding: 0;
+}
+/* end bootstrap */
+
+.panel th {
+  text-align: left;
+  padding-right: 10px;
+}
+.panel td {
+  text-align: left;
+  padding: 3px;
+}
+
+button:focus {outline:0;}
+
+/* Variables - keep in sync with globalStyles.js.
+ * `:scope` (not `:root`) so that these are defined on the scope root when
+ * this file is wrapped in `@scope`; in an unscoped stylesheet `:scope` is
+ * the document root, i.e. the same as `:root`. */
+:scope {
+  --darkGrey: #333;
+  --medGrey: #888;
+  --lightGrey: #CCC;
+  --brandColor: #5097BA;
+}
+
+strong {
+  background-color: white;
+  color: var(--medGrey);
+  font-size: 94%; /* same as <a>*/
+}

@@ -337,7 +337,7 @@ class Map extends React.Component {
         and the map is ready before the data (??). It's imperative that this method runs
         so if the data's not ready yet we try to rerun it after a short time.
         This could be improved */
-        window.setTimeout(() => this.respondToLeafletEvent(leafletEvent), 50);
+        this.leaflet_event_timeout = window.setTimeout(() => this.respondToLeafletEvent(leafletEvent), 50);
         return;
       }
 
@@ -738,8 +738,20 @@ class Map extends React.Component {
     );
   }
   componentWillUnmount() {
+    /* Cancel pending work which would otherwise run against a removed map */
+    window.clearTimeout(this.map_timeout);
+    window.clearTimeout(this.bounds_timeout);
+    window.clearTimeout(this.leaflet_event_timeout);
+    if (!this.state.map) return; // e.g. unmounted before the map was created
+    /* Detach our handlers first: `remove()` stops any pan animation, which can
+    fire "moveend" while the map is being torn down. */
     this.state.map.off("moveend");
     this.state.map.off("resize");
+    /* `remove()` destroys the Leaflet map: its layers (including the MapLibre
+    basemap), its handlers, and the listeners it adds to `window` and
+    `document` (e.g. for resizing). Without this they outlive the component,
+    which matters when Auspice is embedded in a page which outlives it. */
+    this.state.map.remove();
   }
 }
 
