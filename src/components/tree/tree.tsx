@@ -26,8 +26,8 @@ const rhsTreeId = "RIGHT";
 export class TreeComponent extends React.Component<TreeComponentProps, TreeComponentState> {
 
   domRefs: {
-    mainTree: SVGGElement | null;
-    secondTree: SVGGElement | null;
+    mainTree: SVGSVGElement | null;
+    secondTree: SVGSVGElement | null;
   };
   tangleRef?: Tangle;
   clearSelectedNode: (node: SelectedNode) => void;
@@ -133,26 +133,15 @@ export class TreeComponent extends React.Component<TreeComponentProps, TreeCompo
   }): JSX.Element {
     return (
       <svg
-        id="d3treeParent"
+        id={mainTree ? "MainTree" : "SecondTree"}
         style={{pointerEvents: "auto", cursor: "default", userSelect: "none"}}
         width={width}
         height={height}
-      >
-        {/* TODO: remove intermediate <g>s once the 1Password extension interference is resolved
-          * <https://github.com/nextstrain/auspice/issues/1919>
-          */}
-        <g><g><g><g>
-          <g
-            id={mainTree ? "MainTree" : "SecondTree"}
-            width={width}
-            height={height}
-            ref={(c): void => {
+        ref={(c): void => {
               if (mainTree) { this.domRefs.mainTree = c; }
               else { this.domRefs.secondTree = c; }
             }}
-          />
-        </g></g></g></g>
-      </svg>
+      />
     );
   }
 
