@@ -2,6 +2,8 @@
 
 * Amino Acid mutations to/from a gap character are now ignored for the purposes of entropy calculations and the branch-length counts introduced in version 3.2.0.
   [#2114](https://github.com/nextstrain/auspice/pull/2114)
+* Removed the workaround for an early-2025 bug in the 1Password browser extension (see the changelog for Auspice version 2.62.0). The bug was fixed in March 2025 with browser extension version 8.10.64.
+  [#2117](https://github.com/nextstrain/auspice/pull/2117)
 
 ## version 3.2.0 - 2026/10/29
 
