@@ -122,7 +122,15 @@ URL queries are the part of the URL coming after the ``?`` character, and typica
 +----------------------+-----------------------------------------------------------+---------------------------------------------------+
 | ``gmax``             | Entropy panel zoom (maximum) bound                        | ``gmax=2000``                                     |
 +----------------------+-----------------------------------------------------------+---------------------------------------------------+
-| ``animate``          | Animation settings                                        |                                                   |
+| ``animate``          | Animation settings                                        |``animate=2023-08-31,2026-11-03,1,0,30000``        |
+|                      |  - param is only visible in URL when animation is playing |                                                   |
+|                      |  - ``,`` separated values representing:                   |                                                   |
+|                      |                                                           |                                                   |
+|                      |    - start date (``YYYY-MM-DD``)                          |                                                   |
+|                      |    - end date (``YYYY-MM-DD``)                            |                                                   |
+|                      |    - loop animation (``0`` or ``1``)                      |                                                   |
+|                      |    - cumulative animation (``0`` or ``1``)                |                                                   |
+|                      |    - animation duration (``15000``, ``30000``, ``60000``) |                                                   |
 +----------------------+-----------------------------------------------------------+---------------------------------------------------+
 | ``n``                | Narrative page number                                     | ``n=1`` goes to the first page                    |
 +----------------------+-----------------------------------------------------------+---------------------------------------------------+
