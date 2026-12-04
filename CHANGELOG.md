@@ -4,6 +4,10 @@
   [#2114](https://github.com/nextstrain/auspice/pull/2114)
 * Removed the workaround for an early-2025 bug in the 1Password browser extension (see the changelog for Auspice version 2.62.0). The bug was fixed in March 2025 with browser extension version 8.10.64.
   [#2117](https://github.com/nextstrain/auspice/pull/2117)
+* Fixed the tree "−" (zoom out) button, which stopped one level below the full tree and stayed enabled. It now zooms out to the full tree and is then disabled.
+  [#2118](https://github.com/nextstrain/auspice/issues/2118)
+* Fixed "Zoom to Selected" being disabled when filtering by genotype. It now zooms to the clade containing the matching tips.
+  [#2119](https://github.com/nextstrain/auspice/issues/2119)
 
 ## version 3.2.0 - 2026/10/29
 

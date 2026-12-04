@@ -317,7 +317,6 @@ function performGenotypeFilterMatch(filtered, filters, nodes) {
 
   // todo: this has the potential to be rather slow. Timing / optimisation needed.
   // note: rather similar (in spirit) to how we calculate entropy - can we refactor / combine / speed up?
-  // todo: the (new) "zoom to selected" isn't working with genotypes currently (as we're not calculating CA and storing as `idxOfFilteredRoot`)
   // todo: the entropy view is sometimes broken after filtering by genotype, but this shouldn't be the case (we can filter by other traits which are homoplasic and it works)
 
   if (!filtered) { // happens if there are no other filters in play
@@ -448,7 +447,7 @@ export const getNumSelectedTips = (nodes, visibility) => {
  * Given filtered: Array<bool> find the MRCA node of the filtered nodes
  * Note that this node not be part of the filtered selection.
  */
-function findFilteredMRCA(nodes, filtered) {
+export function findFilteredMRCA(nodes, filtered) {
   const basalIdxsOfFilteredClades = []; // the `arrayIdx`s of the first (preorder) visible nodes
   const rootPathToBasalFiltered = new Set(); // the `arrayIdx`s of paths from the root -> each of the nodes from `basalIdxsOfFilteredClades`
   let mrcaIdx = 0;
