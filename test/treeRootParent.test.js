@@ -1,6 +1,8 @@
 import { treeJsonToState } from "../src/util/treeJsonProcessing";
 import { findFilteredMRCA } from "../src/util/treeVisibilityHelpers";
 import { getParentBeyondPolytomy, stemParent } from "../src/components/tree/phyloTree/helpers";
+import { applyInViewNodesToTree, getFocusedNodes } from "../src/actions/tree";
+import { NODE_VISIBLE } from "../src/util/globals";
 
 /**
  * __ROOT (idx 0) -> root (1) -> [cladeA (2) -> [tipA1 (3), tipA2 (4)], tipB (5)]
@@ -76,5 +78,47 @@ describe("findFilteredMRCA", () => {
     const tree = makeTree();
     const filtered = filteredFor(tree, ["tipB"]);
     expect(findFilteredMRCA(tree.nodes, filtered)).toBe(idx(tree, "tipB"));
+  });
+});
+
+/**
+ * Forest: __ROOT (0) -> [singletonA (1), rootB (2) -> [tipB1 (3), tipB2 (4)]]
+ * singletonA is a subtree consisting of a single (labelled) tip.
+ */
+const makeForest = () => treeJsonToState([
+  {
+    name: "singletonA",
+    node_attrs: {div: 0, num_date: {value: 2000}},
+    branch_attrs: {labels: {clade: "A"}},
+  },
+  {
+    name: "rootB",
+    node_attrs: {div: 0, num_date: {value: 2000}},
+    children: [
+      {name: "tipB1", node_attrs: {div: 1, num_date: {value: 2001}}},
+      {name: "tipB2", node_attrs: {div: 1, num_date: {value: 2001}}},
+    ],
+  },
+]);
+
+describe("Singleton subtree roots in a forest", () => {
+  test("Zooming to a singleton subtree (before shells exist) only puts that subtree in view", () => {
+    const tree = makeForest();
+    applyInViewNodesToTree(idx(tree, "singletonA"), tree);
+    const inView = tree.nodes.filter((n) => n.inView).map((n) => n.name);
+    expect(inView).toEqual(["singletonA"]);
+  });
+
+  test("Zooming to a tip of a normal subtree puts its parent's clade in view", () => {
+    const tree = makeForest();
+    applyInViewNodesToTree(idx(tree, "tipB1"), tree);
+    const inView = tree.nodes.filter((n) => n.inView).map((n) => n.name);
+    expect(inView).toEqual(["rootB", "tipB1", "tipB2"]);
+  });
+
+  test("Focus roots include a visible singleton subtree root", () => {
+    const tree = makeForest();
+    const visibility = tree.nodes.map((n) => n.name === "singletonA" ? NODE_VISIBLE : 0);
+    expect(getFocusedNodes(tree.nodes, visibility).roots).toEqual([idx(tree, "singletonA")]);
   });
 });
