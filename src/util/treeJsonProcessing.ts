@@ -153,6 +153,18 @@ const addParentInfo = (nodes: ReduxNode[]): void => {
 };
 
 /**
+ * Points the `parent` of each subtree root (i.e. each dataset root) at the synthetic `__ROOT` node,
+ * rather than at itself, so that walking up `.parent` links always ends at `__ROOT` (the only node
+ * with `parent === self`). This must run after `addParentInfo` so that `parentInfo.original`
+ * keeps the node's own (self) parent, which is what the stem calculations use.
+ */
+export const linkSubtreeRootsToSyntheticRoot = (syntheticRoot: ReduxNode): void => {
+  for (const child of syntheticRoot.children) {
+    child.parent = syntheticRoot;
+  }
+};
+
+/**
  * Collects all mutations on the tree
  * @todo   The original remit of this function was for homoplasy detection.
  *         If storing all the mutations becomes an issue, we may be able use an array
@@ -184,6 +196,7 @@ export const treeJsonToState = (treeJSON): TreeState => {
   nodesArray.unshift(makeSubtreeRootNode(nodesArray, subtreeIndicies));
   const {nodeAttrKeys, nodes} = processNodes(nodesArray);
   addParentInfo(nodesArray);
+  linkSubtreeRootsToSyntheticRoot(nodesArray[0]);
   const vaccines = nodes.filter((d) => {
     const v = getVaccineFromNode(d);
     return (v && (Object.keys(v).length > 1 || Object.keys(v)[0] !== "serum"));
