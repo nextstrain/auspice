@@ -1,28 +1,11 @@
 /** @jest-environment jsdom */
-import {
-  configureStore,
-  type AnyAction,
-  type EnhancedStore,
-  type MiddlewareArray,
-  type ThunkMiddleware,
-} from "@reduxjs/toolkit";
+import { configureStore } from "@reduxjs/toolkit";
 import Controls, { getDefaultControlsState, type ControlsState } from "../src/reducers/controls";
 import { changeLayout } from "../src/actions/layout.js";
 
-interface TestState {
-  controls: ControlsState;
-  metadata: { colorings: Record<string, unknown> };
-  tree: Record<string, unknown>;
-}
-
-type TestStore = EnhancedStore<
-  TestState,
-  AnyAction,
-  MiddlewareArray<[ThunkMiddleware<TestState, AnyAction>]>
->;
-
 describe("Controls reducer and changeLayout thunk temporalConfidence display", () => {
-  const createTestStore = (overrides: Partial<ControlsState> = {}): TestStore =>
+  // eslint-disable-next-line @typescript-eslint/explicit-function-return-type -- the inferred store type is used via `ReturnType<typeof createTestStore>` below
+  const createTestStore = (overrides: Partial<ControlsState> = {}) =>
     configureStore({
       reducer: {
         controls: Controls,
@@ -41,6 +24,8 @@ describe("Controls reducer and changeLayout thunk temporalConfidence display", (
         },
       },
     });
+
+  type TestStore = ReturnType<typeof createTestStore>;
 
   const dispatchChangeLayout = (store: TestStore, layout: ControlsState["layout"]): void => {
     store.dispatch(
