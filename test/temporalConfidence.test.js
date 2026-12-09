@@ -35,4 +35,5 @@ it("keeps ci in the query and the toggle on when time is not selected", () => {
 
   expect(state.controls.temporalConfidence.display).toBe(false);
   expect(state.controls.temporalConfidence.on).toBe(true);
+  expect(state.query.ci).toBe("true");
 });
