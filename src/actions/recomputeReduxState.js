@@ -690,8 +690,7 @@ const checkAndCorrectErrorsInState = (state, metadata, genomeMap, query, tree, v
     state.temporalConfidence.display = true;
   } else {
     state.temporalConfidence.display = false;
-    state.temporalConfidence.on = false;
-    delete query.ci; // rm ci from the query if it doesn't apply
+    /* Keep query.ci and the toggle preference so they return when time is selected again. */
   }
 
   /**
