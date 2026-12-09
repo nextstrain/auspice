@@ -141,9 +141,7 @@ export const changeURLMiddleware = (store) => (next) => (action) => {
     }
     case types.CHANGE_DISTANCE_MEASURE: {
       query.m = action.data === state.controls.defaults.distanceMeasure ? undefined : action.data;
-      if (!shouldDisplayTemporalConfidence(state.controls.temporalConfidence.exists, query.m, state.controls.layout)) {
-        query.ci = undefined;
-      }
+      /* Keep query.ci: it records the user's toggle preference for when time is selected again. */
       break;
     }
     case types.CHANGE_PANEL_LAYOUT: {
