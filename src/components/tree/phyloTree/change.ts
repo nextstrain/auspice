@@ -427,8 +427,9 @@ export const change = function change(
       d.inView = false;
       d.update = true;
     });
-    /* if clade is terminal, use the parent as the zoom node */
-    this.zoomNode = zoomIntoClade.n.hasChildren ?
+    /* if clade is terminal, use the parent as the zoom node, unless the parent is the
+    synthetic root (subtree with n=1 tips) as that would cover every subtree */
+    this.zoomNode = (zoomIntoClade.n.hasChildren || zoomIntoClade.n.parent.arrayIdx===0) ?
       zoomIntoClade :
       zoomIntoClade.n.parent.shell;
     applyToChildren(this.zoomNode, (d: PhyloNode) => {d.inView = true;});
