@@ -28,6 +28,10 @@ import 'typeface-lato';
 
 /* set up non-redux state storage for the animation - use this conservitavely! */
 if (!window.NEXTSTRAIN) {window.NEXTSTRAIN = {};}
+/* Capture ?renderer=svg before changeURL middleware normalizes the query string */
+if (typeof window !== "undefined" && window.location && window.location.search.indexOf("renderer=svg") !== -1) {
+  window.__AUSPICE_RENDERER__ = "svg";
+}
 
 /* service worker */
 if (process.env.ENABLE_SERVICE_WORKER && 'serviceWorker' in navigator) {

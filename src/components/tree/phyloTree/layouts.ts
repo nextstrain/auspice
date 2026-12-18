@@ -262,6 +262,8 @@ export const radialLayout = function radialLayout(this: PhyloTreeType): void {
     const y = relDepth * Math.cos(angle);
     const x = relDepth * Math.sin(angle);
     d.angle = angle;
+    d.angleCBar1 = angleCBar1;
+    d.angleCBar2 = angleCBar2;
     d.y = y;
     d.x = x;
     d.py = y * parentRatio;
@@ -342,6 +344,9 @@ export const setScales = function setScales(this: PhyloTreeType): void {
 
   const width = parseInt(this.svg.attr("width"), 10);
   const height = parseInt(this.svg.attr("height"), 10);
+  if (this.useWebGL && this.webglRenderer && width > 0 && height > 0) {
+    this.webglRenderer.resize(width, height);
+  }
   if (this.layout === "radial" || this.layout === "unrooted") {
     // Force Square: TODO, harmonize with the map to screen
     const xExtend = width - this.margins.left - this.margins.right;
@@ -526,6 +531,19 @@ export const mapToScreen = function mapToScreen(this: PhyloTreeType): void {
   const yRange0 = yRange[0];
   const yK = yIsLinear ? (yRange[1] - yRange[0]) / (yDomain[1] - yDomain[0]) : 0;
 
+  this._screenScale = {
+    xIsLinear,
+    yIsLinear,
+    xDom0,
+    xRange0,
+    xK,
+    yDom0,
+    yRange0,
+    yK,
+    hiddenXPosition,
+    hiddenYPosition,
+  };
+
   // pass all x,y through scales and assign to xTip, xBase
   if (xIsLinear && yIsLinear) {
     for (let i = 0; i < allNodes.length; i++) {
@@ -567,66 +585,69 @@ export const mapToScreen = function mapToScreen(this: PhyloTreeType): void {
   }
 
   // assign the branches as path to each node for the different layouts
-  if (this.layout==="unrooted") {
-    for (let i = 0; i < allNodes.length; i++) {
-      const d = allNodes[i];
-      d.branch = [` M ${d.xBase},${d.yBase} L ${d.xTip},${d.yTip}`, ""];
-    }
-  } else if (this.layout==="clock" || this.layout==="scatter") {
-    // if nodes are deliberately obscured (as traits may not be set for some nodes), we don't want to render branches joining that node
-    if (this.scatterVariables.showBranches) {
+  // (skipped in WebGL2 mode, which reads numeric coordinates directly into typed arrays)
+  if (!this.useWebGL) {
+    if (this.layout==="unrooted") {
       for (let i = 0; i < allNodes.length; i++) {
         const d = allNodes[i];
-        d.branch = d.xBase===hiddenXPosition || d.xTip===hiddenXPosition || d.yBase===hiddenYPosition || d.yTip===hiddenYPosition ?
-          ["", ""] :
-          [` M ${d.xBase},${d.yBase} L ${d.xTip},${d.yTip}`, ""];
+        d.branch = [` M ${d.xBase},${d.yBase} L ${d.xTip},${d.yTip}`, ""];
       }
-    } else {
+    } else if (this.layout==="clock" || this.layout==="scatter") {
+      // if nodes are deliberately obscured (as traits may not be set for some nodes), we don't want to render branches joining that node
+      if (this.scatterVariables.showBranches) {
+        for (let i = 0; i < allNodes.length; i++) {
+          const d = allNodes[i];
+          d.branch = d.xBase===hiddenXPosition || d.xTip===hiddenXPosition || d.yBase===hiddenYPosition || d.yTip===hiddenYPosition ?
+            ["", ""] :
+            [` M ${d.xBase},${d.yBase} L ${d.xTip},${d.yTip}`, ""];
+        }
+      } else {
+        for (let i = 0; i < allNodes.length; i++) {
+          allNodes[i].branch = ["", ""];
+        }
+      }
+    } else if (this.layout==="rect") {
+      const computeConf = Boolean(this.params.confidence);
       for (let i = 0; i < allNodes.length; i++) {
-        allNodes[i].branch = ["", ""];
+        const d = allNodes[i];
+        const stem_offset = 0.5*(stemParent(d.n).shell["stroke-width"] - d["stroke-width"]) || 0.0;
+        // Note that a branch cannot be perfectly horizontal and also have a (linear) gradient applied to it
+        // So we add a tiny amount of jitter (e.g 1/1000px) to the horizontal line (d.branch[0])
+        // see https://stackoverflow.com/questions/13223636/svg-gradient-for-perfectly-horizontal-path
+        const stemPath = ` M ${d.xBase - stem_offset},${d.yBase} L ${d.xTip},${d.yTip+0.01}`;
+        let teePath = "";
+        if (d.n.hasChildren) {
+          const y0 = yIsLinear ? (yRange0 + (d.displayOrderRange[0] - yDom0) * yK) : yScale(d.displayOrderRange[0]);
+          const y1 = yIsLinear ? (yRange0 + (d.displayOrderRange[1] - yDom0) * yK) : yScale(d.displayOrderRange[1]);
+          teePath = ` M ${d.xTip},${y0} L ${d.xTip},${y1}`;
+        }
+        d.branch = [stemPath, teePath];
+        if (computeConf) {
+          const cx0 = xIsLinear ? (xRange0 + (d.conf[0] - xDom0) * xK) : xScale(d.conf[0]);
+          const cx1 = xIsLinear ? (xRange0 + (d.conf[1] - xDom0) * xK) : xScale(d.conf[1]);
+          d.confLine = ` M ${cx0},${d.yBase} L ${cx1},${d.yTip}`;
+        }
       }
-    }
-  } else if (this.layout==="rect") {
-    const computeConf = Boolean(this.params.confidence);
-    for (let i = 0; i < allNodes.length; i++) {
-      const d = allNodes[i];
-      const stem_offset = 0.5*(stemParent(d.n).shell["stroke-width"] - d["stroke-width"]) || 0.0;
-      // Note that a branch cannot be perfectly horizontal and also have a (linear) gradient applied to it
-      // So we add a tiny amount of jitter (e.g 1/1000px) to the horizontal line (d.branch[0])
-      // see https://stackoverflow.com/questions/13223636/svg-gradient-for-perfectly-horizontal-path
-      const stemPath = ` M ${d.xBase - stem_offset},${d.yBase} L ${d.xTip},${d.yTip+0.01}`;
-      let teePath = "";
-      if (d.n.hasChildren) {
-        const y0 = yIsLinear ? (yRange0 + (d.displayOrderRange[0] - yDom0) * yK) : yScale(d.displayOrderRange[0]);
-        const y1 = yIsLinear ? (yRange0 + (d.displayOrderRange[1] - yDom0) * yK) : yScale(d.displayOrderRange[1]);
-        teePath = ` M ${d.xTip},${y0} L ${d.xTip},${y1}`;
+    } else if (this.layout==="radial") {
+      const offset = allNodes[0].depth;
+      const xOffset = xIsLinear ? (xRange0 + (offset - xDom0) * xK) : xScale(offset);
+      const yOffset = yIsLinear ? (yRange0 + (offset - yDom0) * yK) : yScale(offset);
+      for (let i = 0; i < allNodes.length; i++) {
+        const d = allNodes[i];
+        const stemOffset = 0.5*(stemParent(d.n).shell["stroke-width"] - d["stroke-width"]) || 0.0;
+        const stemPath = ` M ${d.xBase - stemOffset * Math.sin(d.angle)} ${d.yBase - stemOffset * Math.cos(d.angle)} L ${d.xTip} ${d.yTip}`;
+        let teePath = "";
+        if (d.n.hasChildren) {
+          const xStart = xIsLinear ? (xRange0 + (d.xCBarStart - xDom0) * xK) : xScale(d.xCBarStart);
+          const yStart = yIsLinear ? (yRange0 + (d.yCBarStart - yDom0) * yK) : yScale(d.yCBarStart);
+          const rx = (xIsLinear ? (xRange0 + (d.depth - xDom0) * xK) : xScale(d.depth)) - xOffset;
+          const ry = (yIsLinear ? (yRange0 + (d.depth - yDom0) * yK) : yScale(d.depth)) - yOffset;
+          const xEnd = xIsLinear ? (xRange0 + (d.xCBarEnd - xDom0) * xK) : xScale(d.xCBarEnd);
+          const yEnd = yIsLinear ? (yRange0 + (d.yCBarEnd - yDom0) * yK) : yScale(d.yCBarEnd);
+          teePath = ` M ${xStart} ${yStart} A ${rx} ${ry} 0 ${d.smallBigArc ? "1 " : "0 "} 1  ${xEnd},${yEnd}`;
+        }
+        d.branch = [stemPath, teePath];
       }
-      d.branch = [stemPath, teePath];
-      if (computeConf) {
-        const cx0 = xIsLinear ? (xRange0 + (d.conf[0] - xDom0) * xK) : xScale(d.conf[0]);
-        const cx1 = xIsLinear ? (xRange0 + (d.conf[1] - xDom0) * xK) : xScale(d.conf[1]);
-        d.confLine = ` M ${cx0},${d.yBase} L ${cx1},${d.yTip}`;
-      }
-    }
-  } else if (this.layout==="radial") {
-    const offset = allNodes[0].depth;
-    const xOffset = xIsLinear ? (xRange0 + (offset - xDom0) * xK) : xScale(offset);
-    const yOffset = yIsLinear ? (yRange0 + (offset - yDom0) * yK) : yScale(offset);
-    for (let i = 0; i < allNodes.length; i++) {
-      const d = allNodes[i];
-      const stemOffset = 0.5*(stemParent(d.n).shell["stroke-width"] - d["stroke-width"]) || 0.0;
-      const stemPath = ` M ${d.xBase - stemOffset * Math.sin(d.angle)} ${d.yBase - stemOffset * Math.cos(d.angle)} L ${d.xTip} ${d.yTip}`;
-      let teePath = "";
-      if (d.n.hasChildren) {
-        const xStart = xIsLinear ? (xRange0 + (d.xCBarStart - xDom0) * xK) : xScale(d.xCBarStart);
-        const yStart = yIsLinear ? (yRange0 + (d.yCBarStart - yDom0) * yK) : yScale(d.yCBarStart);
-        const rx = (xIsLinear ? (xRange0 + (d.depth - xDom0) * xK) : xScale(d.depth)) - xOffset;
-        const ry = (yIsLinear ? (yRange0 + (d.depth - yDom0) * yK) : yScale(d.depth)) - yOffset;
-        const xEnd = xIsLinear ? (xRange0 + (d.xCBarEnd - xDom0) * xK) : xScale(d.xCBarEnd);
-        const yEnd = yIsLinear ? (yRange0 + (d.yCBarEnd - yDom0) * yK) : yScale(d.yCBarEnd);
-        teePath = ` M ${xStart} ${yStart} A ${rx} ${ry} 0 ${d.smallBigArc ? "1 " : "0 "} 1  ${xEnd},${yEnd}`;
-      }
-      d.branch = [stemPath, teePath];
     }
   }
   /* map any streams to pixel space */
@@ -643,6 +664,7 @@ export const mapToScreen = function mapToScreen(this: PhyloTreeType): void {
  * stem_offset term in rect/radial layouts needs updating.
  */
 export const updateBranchStemsForUpdated = function updateBranchStemsForUpdated(this: PhyloTreeType): void {
+  if (this.useWebGL) return;
   const layout = this.layout;
   if (layout !== "rect" && layout !== "radial") return;
   const allNodes = this.nodes;
