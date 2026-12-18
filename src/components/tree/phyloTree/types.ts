@@ -11,6 +11,7 @@ import * as labels from "./labels";
 import * as layouts from "./layouts";
 import * as regression from "./regression";
 import * as renderers from "./renderers";
+import type { WebGLTreeRenderer } from "./webgl/renderer";
 
 // ---------- Basics ---------- //
 
@@ -87,6 +88,8 @@ export type SVGProperty = keyof SVG
 
 export interface PhyloNode extends SVG {
   angle?: number
+  angleCBar1?: number
+  angleCBar2?: number
   branch?: [string, string]
   branchStroke?: string
   conf?: [number, number]
@@ -259,6 +262,19 @@ export interface ChangeParams {
   performanceFlags?: PerformanceFlags
 }
 
+export interface ScreenScaleCache {
+  xIsLinear: boolean
+  yIsLinear: boolean
+  xDom0: number
+  xRange0: number
+  xK: number
+  yDom0: number
+  yRange0: number
+  yK: number
+  hiddenXPosition: number
+  hiddenYPosition: number
+}
+
 export interface PhyloTreeType {
   addGrid: typeof grid.addGrid
   attributes: string[]
@@ -285,6 +301,7 @@ export interface PhyloTreeType {
     branchStem?: Selection<SVGDefsElement, unknown, null, unknown>
     branchTee?: Selection<SVGDefsElement, unknown, null, unknown>
     clipPath?: Selection<SVGDefsElement, unknown, null, unknown>
+    bgClipPath?: Selection<SVGDefsElement, unknown, null, unknown>
     confidenceIntervals?: Selection<SVGDefsElement, unknown, null, unknown>
     measurementsColoringCrosshair?: Selection<SVGDefsElement, unknown, null, unknown>
     regression?: Selection<SVGDefsElement, unknown, null, unknown>
@@ -331,6 +348,10 @@ export interface PhyloTreeType {
   showTemporalSlice: typeof grid.showTemporalSlice
   strainToNode: Record<string, PhyloNode>
   svg: Selection<SVGSVGElement | null, unknown, null, unknown>
+  bgSvg?: Selection<SVGSVGElement | null, unknown, null, unknown>
+  useWebGL?: boolean
+  webglRenderer?: WebGLTreeRenderer
+  _screenScale?: ScreenScaleCache
   timeLastRenderRequested?: number
   unrootedLayout: typeof layouts.unrootedLayout
   updateBranchLabels: typeof labels.updateBranchLabels
