@@ -28,6 +28,10 @@ export class TreeComponent extends React.Component<TreeComponentProps, TreeCompo
   domRefs: {
     mainTree: SVGSVGElement | null;
     secondTree: SVGSVGElement | null;
+    mainTreeBg?: SVGSVGElement | null;
+    secondTreeBg?: SVGSVGElement | null;
+    mainTreeCanvas?: HTMLCanvasElement | null;
+    secondTreeCanvas?: HTMLCanvasElement | null;
   };
   tangleRef?: Tangle;
   clearSelectedNode: (node: SelectedNode) => void;
@@ -36,7 +40,11 @@ export class TreeComponent extends React.Component<TreeComponentProps, TreeCompo
     super(props);
     this.domRefs = {
       mainTree: null,
-      secondTree: null
+      secondTree: null,
+      mainTreeBg: null,
+      secondTreeBg: null,
+      mainTreeCanvas: null,
+      secondTreeCanvas: null,
     };
     this.tangleRef = undefined;
     this.state = {
@@ -79,8 +87,14 @@ export class TreeComponent extends React.Component<TreeComponentProps, TreeCompo
   }
 
   override componentWillUnmount(): void {
-    /* remove the drawing, so a later mount on the same DOM starts from an empty SVG */
-    for (const ref of [this.domRefs.mainTree, this.domRefs.secondTree]) {
+    /* release WebGL contexts and clear SVG layers so a later mount starts clean */
+    if (this.state.tree?.webglRenderer) {
+      this.state.tree.webglRenderer.destroy();
+    }
+    if (this.state.treeToo?.webglRenderer) {
+      this.state.treeToo.webglRenderer.destroy();
+    }
+    for (const ref of [this.domRefs.mainTree, this.domRefs.secondTree, this.domRefs.mainTreeBg, this.domRefs.secondTreeBg]) {
       if (ref) select(ref).selectAll("*").remove();
     }
   }
@@ -99,6 +113,9 @@ export class TreeComponent extends React.Component<TreeComponentProps, TreeCompo
     /* has the 2nd (right hand) tree just been turned on, off or swapped? */
     if (prevProps.showTreeToo !== this.props.showTreeToo) {
       if (!this.props.showTreeToo) { /* turned off -> remove the 2nd tree */
+        if (this.state.treeToo) {
+          this.state.treeToo.clearSVG();
+        }
         newState.treeToo = null;
       } else { /* turned on -> render the 2nd tree */
         if (this.state.treeToo) { /* tree has been swapped -> remove the old tree */
@@ -132,16 +149,64 @@ export class TreeComponent extends React.Component<TreeComponentProps, TreeCompo
     mainTree: boolean
   }): JSX.Element {
     return (
-      <svg
-        id={mainTree ? "MainTree" : "SecondTree"}
-        style={{pointerEvents: "auto", cursor: "default", userSelect: "none"}}
-        width={width}
-        height={height}
-        ref={(c): void => {
-              if (mainTree) { this.domRefs.mainTree = c; }
-              else { this.domRefs.secondTree = c; }
-            }}
-      />
+      <div
+        style={{
+          position: "relative",
+          width,
+          height,
+          flexShrink: 0,
+        }}
+      >
+        <svg
+          id={mainTree ? "MainTreeBg" : "SecondTreeBg"}
+          style={{
+            position: "absolute",
+            left: 0,
+            top: 0,
+            pointerEvents: "none",
+            userSelect: "none",
+            display: "block",
+          }}
+          width={width}
+          height={height}
+          ref={(c): void => {
+            if (mainTree) { this.domRefs.mainTreeBg = c; }
+            else { this.domRefs.secondTreeBg = c; }
+          }}
+        />
+        <canvas
+          id={mainTree ? "MainTreeCanvas" : "SecondTreeCanvas"}
+          style={{
+            position: "absolute",
+            left: 0,
+            top: 0,
+            width,
+            height,
+            pointerEvents: "none",
+            display: "block",
+          }}
+          ref={(c): void => {
+            if (mainTree) { this.domRefs.mainTreeCanvas = c; }
+            else { this.domRefs.secondTreeCanvas = c; }
+          }}
+        />
+        <svg
+          id={mainTree ? "MainTree" : "SecondTree"}
+          style={{
+            position: "relative",
+            pointerEvents: "auto",
+            cursor: "default",
+            userSelect: "none",
+            display: "block",
+          }}
+          width={width}
+          height={height}
+          ref={(c): void => {
+            if (mainTree) { this.domRefs.mainTree = c; }
+            else { this.domRefs.secondTree = c; }
+          }}
+        />
+      </div>
     );
   }
 
