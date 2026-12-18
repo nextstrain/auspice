@@ -221,6 +221,28 @@ class TipLayer {
   }
 }
 
+interface TeeCrossfade {
+  oldGeom: Float32Array
+  oldColor: Uint8Array
+  oldCount: number
+  newGeom: Float32Array
+  newColor: Uint8Array
+  newCount: number
+  phase: "old" | "hidden" | "new"
+}
+
+interface LayoutSnapshot {
+  stemGeom: Float32Array
+  stemColor: Uint8Array
+  stemCount: number
+  tipGeom: Float32Array
+  tipColor: Uint8Array
+  tipCount: number
+  teeGeom: Float32Array
+  teeColor: Uint8Array
+  teeCount: number
+}
+
 interface ActiveTransition {
   rafId: number
   startTime: number
@@ -233,6 +255,7 @@ interface ActiveTransition {
   teeTargetGeom: Float32Array | null
   teeStartColor: Uint8Array | null
   teeTargetColor: Uint8Array | null
+  teeCrossfade: TeeCrossfade | null
   tipStartGeom: Float32Array | null
   tipTargetGeom: Float32Array | null
   tipStartColor: Uint8Array | null
@@ -254,6 +277,84 @@ function lerpFloat32(out: Float32Array, a: Float32Array, b: Float32Array, len: n
   }
 }
 
+function lerpStems(
+  out: Float32Array,
+  start: Float32Array,
+  target: Float32Array,
+  startCol: Uint8Array | null,
+  targetCol: Uint8Array | null,
+  count: number,
+  t: number,
+): void {
+  const inv = 1 - t;
+  if (!startCol || !targetCol) {
+    const len = count * 6;
+    for (let i = 0; i < len; i++) {
+      out[i] = start[i] * inv + target[i] * t;
+    }
+    return;
+  }
+  for (let i = 0; i < count; i++) {
+    const b = i * 6;
+    const sa = startCol[i * 4 + 3];
+    const ta = targetCol[i * 4 + 3];
+    if (sa === 0 && ta > 0) {
+      // Fade in smoothly at target position instead of flying in from off-screen
+      out[b] = target[b];
+      out[b + 1] = target[b + 1];
+      out[b + 2] = target[b + 2];
+      out[b + 3] = target[b + 3];
+      out[b + 4] = target[b + 4];
+      out[b + 5] = target[b + 5];
+    } else if (sa > 0 && ta === 0) {
+      // Fade out smoothly in place instead of streaking off-screen
+      out[b] = start[b];
+      out[b + 1] = start[b + 1];
+      out[b + 2] = start[b + 2];
+      out[b + 3] = start[b + 3];
+      out[b + 4] = start[b + 4];
+      out[b + 5] = start[b + 5];
+    } else {
+      out[b] = start[b] * inv + target[b] * t;
+      out[b + 1] = start[b + 1] * inv + target[b + 1] * t;
+      out[b + 2] = start[b + 2] * inv + target[b + 2] * t;
+      out[b + 3] = start[b + 3] * inv + target[b + 3] * t;
+      out[b + 4] = start[b + 4] * inv + target[b + 4] * t;
+      out[b + 5] = target[b + 5];
+    }
+  }
+}
+
+function lerpTips(
+  out: Float32Array,
+  start: Float32Array,
+  target: Float32Array,
+  count: number,
+  t: number,
+): void {
+  const inv = 1 - t;
+  for (let i = 0; i < count; i++) {
+    const b = i * 3;
+    const sr = start[b + 2];
+    const tr = target[b + 2];
+    if (sr === 0 && tr > 0) {
+      // Grow smoothly in place at target position
+      out[b] = target[b];
+      out[b + 1] = target[b + 1];
+      out[b + 2] = tr * t;
+    } else if (sr > 0 && tr === 0) {
+      // Shrink smoothly in place at start position
+      out[b] = start[b];
+      out[b + 1] = start[b + 1];
+      out[b + 2] = sr * inv;
+    } else {
+      out[b] = start[b] * inv + target[b] * t;
+      out[b + 1] = start[b + 1] * inv + target[b + 1] * t;
+      out[b + 2] = sr * inv + tr * t;
+    }
+  }
+}
+
 function lerpUint8(out: Uint8Array, a: Uint8Array, b: Uint8Array, len: number, t: number): void {
   const inv = 1 - t;
   for (let i = 0; i < len; i++) {
@@ -268,6 +369,7 @@ function lerpUint8(out: Uint8Array, a: Uint8Array, b: Uint8Array, len: number, t
  */
 export class WebGLTreeRenderer {
   public canvas: HTMLCanvasElement;
+  public readonly isSoftwareRenderer: boolean;
   private gl: WebGL2RenderingContext;
   private tree: PhyloTreeType;
 
@@ -276,6 +378,7 @@ export class WebGLTreeRenderer {
   private tipProg: WebGLProgram;
   private segResLoc: WebGLUniformLocation | null;
   private segDprLoc: WebGLUniformLocation | null;
+  private segAlphaLoc: WebGLUniformLocation | null;
   private tipResLoc: WebGLUniformLocation | null;
   private tipDprLoc: WebGLUniformLocation | null;
   private tipSWLoc: WebGLUniformLocation | null;
@@ -284,6 +387,7 @@ export class WebGLTreeRenderer {
   private stemLayer: SegmentLayer;
   private confLayer: SegmentLayer;
   private tipLayer: TipLayer;
+  private teeAlphaScale = 1.0;
 
   private hoverGroup: SVGGElement | null = null;
   private hoverTipEl: SVGCircleElement | null = null;
@@ -314,6 +418,7 @@ export class WebGLTreeRenderer {
   private onContextRestoredBound: () => void;
 
   private transition: ActiveTransition | null = null;
+  private pendingLayoutSnapshot: LayoutSnapshot | null = null;
   private destroyed = false;
 
   public static isSupported(canvas: HTMLCanvasElement | null | undefined): boolean {
@@ -350,6 +455,20 @@ export class WebGLTreeRenderer {
     }
     this.gl = gl;
 
+    let software = false;
+    try {
+      const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+      if (dbg) {
+        const rendererStr = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || "");
+        if (/swiftshader|llvmpipe|softpipe|software|microsoft basic render/i.test(rendererStr)) {
+          software = true;
+        }
+      }
+    } catch (_e) {
+      // ignore
+    }
+    this.isSoftwareRenderer = software;
+
     const quadVbo = gl.createBuffer();
     if (!quadVbo) throw new Error("Failed to allocate unit quad VBO");
     this.quadVbo = quadVbo;
@@ -361,6 +480,7 @@ export class WebGLTreeRenderer {
 
     this.segResLoc = gl.getUniformLocation(this.segProg, "u_resolution");
     this.segDprLoc = gl.getUniformLocation(this.segProg, "u_dpr");
+    this.segAlphaLoc = gl.getUniformLocation(this.segProg, "u_alphaScale");
     this.tipResLoc = gl.getUniformLocation(this.tipProg, "u_resolution");
     this.tipDprLoc = gl.getUniformLocation(this.tipProg, "u_dpr");
     this.tipSWLoc = gl.getUniformLocation(this.tipProg, "u_strokeWidth");
@@ -446,6 +566,7 @@ export class WebGLTreeRenderer {
     if (!tr) return;
     window.cancelAnimationFrame(tr.rafId);
     this.transition = null;
+    this.teeAlphaScale = 1.0;
     if (!snapToTarget || this.destroyed) return;
     const gl = this.gl;
     if (tr.stemTargetGeom) {
@@ -456,13 +577,25 @@ export class WebGLTreeRenderer {
       this.stemLayer.colorData.set(tr.stemTargetColor);
       this.stemLayer.uploadColor(gl, 0, this.stemLayer.count);
     }
-    if (tr.teeTargetGeom) {
-      this.teeLayer.geomData.set(tr.teeTargetGeom);
-      this.teeLayer.uploadGeom(gl, 0, this.teeLayer.count);
-    }
-    if (tr.teeTargetColor) {
-      this.teeLayer.colorData.set(tr.teeTargetColor);
-      this.teeLayer.uploadColor(gl, 0, this.teeLayer.count);
+    if (tr.teeCrossfade) {
+      const cf = tr.teeCrossfade;
+      this.teeLayer.ensureCapacity(gl, cf.newCount);
+      this.teeLayer.count = cf.newCount;
+      if (cf.newCount > 0) {
+        this.teeLayer.geomData.set(cf.newGeom);
+        this.teeLayer.colorData.set(cf.newColor);
+        this.teeLayer.uploadGeom(gl, 0, cf.newCount);
+        this.teeLayer.uploadColor(gl, 0, cf.newCount);
+      }
+    } else {
+      if (tr.teeTargetGeom) {
+        this.teeLayer.geomData.set(tr.teeTargetGeom);
+        this.teeLayer.uploadGeom(gl, 0, this.teeLayer.count);
+      }
+      if (tr.teeTargetColor) {
+        this.teeLayer.colorData.set(tr.teeTargetColor);
+        this.teeLayer.uploadColor(gl, 0, this.teeLayer.count);
+      }
     }
     if (tr.tipTargetGeom) {
       this.tipLayer.geomData.set(tr.tipTargetGeom);
@@ -480,6 +613,185 @@ export class WebGLTreeRenderer {
       this.confLayer.colorData.set(tr.confTargetColor);
       this.confLayer.uploadColor(gl, 0, this.confLayer.count);
     }
+  }
+
+  /**
+   * Snapshot the current WebGL2 buffers before `drawBranches()` / `drawTips()`
+   * rebuild them for a new layout, so `commitLayoutTransition()` can smoothly
+   * morph stems and tips while crossfading tees.
+   */
+  public beginLayoutTransition(): void {
+    this.cancelTransition(true);
+    this.clearActiveHover();
+    if (this.stemLayer.count === 0 && this.tipLayer.count === 0) {
+      this.pendingLayoutSnapshot = null;
+      return;
+    }
+    this.pendingLayoutSnapshot = {
+      stemGeom: this.stemLayer.geomData.slice(0, this.stemLayer.count * 6),
+      stemColor: this.stemLayer.colorData.slice(0, this.stemLayer.count * 4),
+      stemCount: this.stemLayer.count,
+      tipGeom: this.tipLayer.geomData.slice(0, this.tipLayer.count * 3),
+      tipColor: this.tipLayer.colorData.slice(0, this.tipLayer.count * 8),
+      tipCount: this.tipLayer.count,
+      teeGeom: this.teeLayer.geomData.slice(0, this.teeLayer.count * 6),
+      teeColor: this.teeLayer.colorData.slice(0, this.teeLayer.count * 4),
+      teeCount: this.teeLayer.count,
+    };
+  }
+
+  /**
+   * Animate from the snapshot captured in `beginLayoutTransition()` to the
+   * newly built target layout buffers over `durationMs`.
+   */
+  public commitLayoutTransition(durationMs: number): void {
+    const snap = this.pendingLayoutSnapshot;
+    this.pendingLayoutSnapshot = null;
+    if (
+      !snap ||
+      durationMs <= 0 ||
+      snap.stemCount !== this.stemLayer.count ||
+      snap.tipCount !== this.tipLayer.count
+    ) {
+      this.render();
+      return;
+    }
+
+    const teeCrossfade: TeeCrossfade | null =
+      snap.teeCount > 0 || this.teeLayer.count > 0
+        ? {
+            oldGeom: snap.teeGeom,
+            oldColor: snap.teeColor,
+            oldCount: snap.teeCount,
+            newGeom: this.teeLayer.geomData.slice(0, this.teeLayer.count * 6),
+            newColor: this.teeLayer.colorData.slice(0, this.teeLayer.count * 4),
+            newCount: this.teeLayer.count,
+            phase: snap.teeCount > 0 ? "old" : "hidden",
+          }
+        : null;
+
+    const tr: ActiveTransition = {
+      rafId: 0,
+      startTime: performance.now(),
+      duration: durationMs,
+      stemStartGeom: snap.stemGeom,
+      stemTargetGeom: this.stemLayer.geomData.slice(0, this.stemLayer.count * 6),
+      stemStartColor: snap.stemColor,
+      stemTargetColor: this.stemLayer.colorData.slice(0, this.stemLayer.count * 4),
+      teeStartGeom: null,
+      teeTargetGeom: null,
+      teeStartColor: null,
+      teeTargetColor: null,
+      teeCrossfade,
+      tipStartGeom: snap.tipGeom,
+      tipTargetGeom: this.tipLayer.geomData.slice(0, this.tipLayer.count * 3),
+      tipStartColor: snap.tipColor,
+      tipTargetColor: this.tipLayer.colorData.slice(0, this.tipLayer.count * 8),
+      confStartGeom: null,
+      confTargetGeom: null,
+      confStartColor: null,
+      confTargetColor: null,
+    };
+    this.startTransition(tr);
+  }
+
+  private startTransition(tr: ActiveTransition): void {
+    const gl = this.gl;
+    if (tr.teeCrossfade) {
+      const cf = tr.teeCrossfade;
+      if (cf.oldCount > 0) {
+        this.teeLayer.ensureCapacity(gl, cf.oldCount);
+        this.teeLayer.count = cf.oldCount;
+        this.teeLayer.geomData.set(cf.oldGeom);
+        this.teeLayer.colorData.set(cf.oldColor);
+        this.teeLayer.uploadGeom(gl, 0, cf.oldCount);
+        this.teeLayer.uploadColor(gl, 0, cf.oldCount);
+        this.teeAlphaScale = 1.0;
+        cf.phase = "old";
+      } else {
+        this.teeAlphaScale = 0.0;
+        cf.phase = "hidden";
+      }
+    }
+
+    this.transition = tr;
+    const step = (now: number): void => {
+      if (this.destroyed || this.transition !== tr) return;
+      const rawT = Math.max(0, Math.min(1, (now - tr.startTime) / tr.duration));
+      if (rawT >= 1) {
+        this.cancelTransition(true);
+        this.render();
+        return;
+      }
+
+      const t = easeCubicInOut(rawT);
+      if (tr.stemStartGeom && tr.stemTargetGeom) {
+        lerpStems(
+          this.stemLayer.geomData,
+          tr.stemStartGeom,
+          tr.stemTargetGeom,
+          tr.stemStartColor,
+          tr.stemTargetColor,
+          this.stemLayer.count,
+          t,
+        );
+        this.stemLayer.uploadGeom(gl, 0, this.stemLayer.count);
+      }
+      if (tr.stemStartColor && tr.stemTargetColor) {
+        lerpUint8(this.stemLayer.colorData, tr.stemStartColor, tr.stemTargetColor, tr.stemTargetColor.length, t);
+        this.stemLayer.uploadColor(gl, 0, this.stemLayer.count);
+      }
+      if (tr.teeCrossfade) {
+        const cf = tr.teeCrossfade;
+        if (t < 0.25) {
+          this.teeAlphaScale = cf.oldCount > 0 ? 1 - t / 0.25 : 0;
+        } else if (t < 0.75) {
+          this.teeAlphaScale = 0;
+          cf.phase = "hidden";
+        } else {
+          if (cf.phase !== "new") {
+            this.teeLayer.ensureCapacity(gl, cf.newCount);
+            this.teeLayer.count = cf.newCount;
+            if (cf.newCount > 0) {
+              this.teeLayer.geomData.set(cf.newGeom);
+              this.teeLayer.colorData.set(cf.newColor);
+              this.teeLayer.uploadGeom(gl, 0, cf.newCount);
+              this.teeLayer.uploadColor(gl, 0, cf.newCount);
+            }
+            cf.phase = "new";
+          }
+          this.teeAlphaScale = cf.newCount > 0 ? (t - 0.75) / 0.25 : 0;
+        }
+      } else {
+        if (tr.teeStartGeom && tr.teeTargetGeom) {
+          lerpFloat32(this.teeLayer.geomData, tr.teeStartGeom, tr.teeTargetGeom, tr.teeTargetGeom.length, t);
+          this.teeLayer.uploadGeom(gl, 0, this.teeLayer.count);
+        }
+        if (tr.teeStartColor && tr.teeTargetColor) {
+          lerpUint8(this.teeLayer.colorData, tr.teeStartColor, tr.teeTargetColor, tr.teeTargetColor.length, t);
+          this.teeLayer.uploadColor(gl, 0, this.teeLayer.count);
+        }
+      }
+      if (tr.tipStartGeom && tr.tipTargetGeom) {
+        lerpTips(this.tipLayer.geomData, tr.tipStartGeom, tr.tipTargetGeom, this.tipLayer.count, t);
+        this.tipLayer.uploadGeom(gl, 0, this.tipLayer.count);
+      }
+      if (tr.tipStartColor && tr.tipTargetColor) {
+        lerpUint8(this.tipLayer.colorData, tr.tipStartColor, tr.tipTargetColor, tr.tipTargetColor.length, t);
+        this.tipLayer.uploadColor(gl, 0, this.tipLayer.count);
+      }
+      if (tr.confStartGeom && tr.confTargetGeom) {
+        lerpFloat32(this.confLayer.geomData, tr.confStartGeom, tr.confTargetGeom, tr.confTargetGeom.length, t);
+        this.confLayer.uploadGeom(gl, 0, this.confLayer.count);
+      }
+      if (tr.confStartColor && tr.confTargetColor) {
+        lerpUint8(this.confLayer.colorData, tr.confStartColor, tr.confTargetColor, tr.confTargetColor.length, t);
+        this.confLayer.uploadColor(gl, 0, this.confLayer.count);
+      }
+      this.render();
+      tr.rafId = window.requestAnimationFrame(step);
+    };
+    tr.rafId = window.requestAnimationFrame(step);
   }
 
   private scaleX(v: number): number {
@@ -888,11 +1200,14 @@ export class WebGLTreeRenderer {
     const needConf = opts.updateConf && this.tree.confidencesInSVG;
 
     // Snapshot starting buffers before overwriting if animating
-    const canAnim = animate && !needTeeFullRebuild;
+    const canAnim = animate;
     const stemStartGeom = canAnim && needStemGeom ? this.stemLayer.geomData.slice(0, this.stemLayer.count * 6) : null;
-    const stemStartColor = canAnim && needStemColor ? this.stemLayer.colorData.slice(0, this.stemLayer.count * 4) : null;
-    const teeStartGeom = canAnim && needTeeGeom && this.teeLayer.count > 0 ? this.teeLayer.geomData.slice(0, this.teeLayer.count * 6) : null;
-    const teeStartColor = canAnim && needTeeColor && this.teeLayer.count > 0 ? this.teeLayer.colorData.slice(0, this.teeLayer.count * 4) : null;
+    const stemStartColor = canAnim && (needStemColor || needStemGeom) ? this.stemLayer.colorData.slice(0, this.stemLayer.count * 4) : null;
+    const oldTeeGeom = canAnim && needTeeFullRebuild ? this.teeLayer.geomData.slice(0, this.teeLayer.count * 6) : null;
+    const oldTeeColor = canAnim && needTeeFullRebuild ? this.teeLayer.colorData.slice(0, this.teeLayer.count * 4) : null;
+    const oldTeeCount = canAnim && needTeeFullRebuild ? this.teeLayer.count : 0;
+    const teeStartGeom = canAnim && !needTeeFullRebuild && needTeeGeom && this.teeLayer.count > 0 ? this.teeLayer.geomData.slice(0, this.teeLayer.count * 6) : null;
+    const teeStartColor = canAnim && !needTeeFullRebuild && needTeeColor && this.teeLayer.count > 0 ? this.teeLayer.colorData.slice(0, this.teeLayer.count * 4) : null;
     const tipStartGeom = canAnim && needTipGeom ? this.tipLayer.geomData.slice(0, this.tipLayer.count * 3) : null;
     const tipStartColor = canAnim && needTipColor ? this.tipLayer.colorData.slice(0, this.tipLayer.count * 8) : null;
     const confStartGeom = canAnim && needConf && this.confLayer.count > 0 ? this.confLayer.geomData.slice(0, this.confLayer.count * 6) : null;
@@ -1030,7 +1345,10 @@ export class WebGLTreeRenderer {
     if (this.hoveredTipNode) this.updateHoverTipBuffer();
     if (this.hoveredBranchNode) this.updateHoverBranchBuffer();
 
-    if (canAnim && (stemStartGeom || stemStartColor || teeStartGeom || teeStartColor || tipStartGeom || tipStartColor || confStartGeom || confStartColor)) {
+    if (canAnim && (stemStartGeom || stemStartColor || teeStartGeom || teeStartColor || oldTeeGeom || tipStartGeom || tipStartColor || confStartGeom || confStartColor)) {
+      if (needStemGeom || needTipGeom) {
+        this.clearActiveHover();
+      }
       const teeTargetGeom = teeStartGeom ? this.teeLayer.geomData.slice(0, this.teeLayer.count * 6) : null;
       if (teeStartGeom && teeTargetGeom) {
         for (let i = 0; i < teeTargetGeom.length; i += 6) {
@@ -1042,6 +1360,18 @@ export class WebGLTreeRenderer {
           }
         }
       }
+      const teeCrossfade: TeeCrossfade | null =
+        oldTeeGeom && oldTeeColor && (oldTeeCount > 0 || this.teeLayer.count > 0)
+          ? {
+              oldGeom: oldTeeGeom,
+              oldColor: oldTeeColor,
+              oldCount: oldTeeCount,
+              newGeom: this.teeLayer.geomData.slice(0, this.teeLayer.count * 6),
+              newColor: this.teeLayer.colorData.slice(0, this.teeLayer.count * 4),
+              newCount: this.teeLayer.count,
+              phase: oldTeeCount > 0 ? "old" : "hidden",
+            }
+          : null;
       const tr: ActiveTransition = {
         rafId: 0,
         startTime: performance.now(),
@@ -1054,6 +1384,7 @@ export class WebGLTreeRenderer {
         teeTargetGeom,
         teeStartColor,
         teeTargetColor: teeStartColor ? this.teeLayer.colorData.slice(0, this.teeLayer.count * 4) : null,
+        teeCrossfade,
         tipStartGeom,
         tipTargetGeom: tipStartGeom ? this.tipLayer.geomData.slice(0, this.tipLayer.count * 3) : null,
         tipStartColor,
@@ -1063,51 +1394,7 @@ export class WebGLTreeRenderer {
         confStartColor,
         confTargetColor: confStartColor ? this.confLayer.colorData.slice(0, this.confLayer.count * 4) : null,
       };
-      this.transition = tr;
-      const step = (now: number): void => {
-        if (this.destroyed || this.transition !== tr) return;
-        const rawT = Math.min(1, (now - tr.startTime) / tr.duration);
-        const t = easeCubicInOut(rawT);
-        if (tr.stemStartGeom && tr.stemTargetGeom) {
-          lerpFloat32(this.stemLayer.geomData, tr.stemStartGeom, tr.stemTargetGeom, tr.stemTargetGeom.length, t);
-          this.stemLayer.uploadGeom(gl, 0, this.stemLayer.count);
-        }
-        if (tr.stemStartColor && tr.stemTargetColor) {
-          lerpUint8(this.stemLayer.colorData, tr.stemStartColor, tr.stemTargetColor, tr.stemTargetColor.length, t);
-          this.stemLayer.uploadColor(gl, 0, this.stemLayer.count);
-        }
-        if (tr.teeStartGeom && tr.teeTargetGeom) {
-          lerpFloat32(this.teeLayer.geomData, tr.teeStartGeom, tr.teeTargetGeom, tr.teeTargetGeom.length, t);
-          this.teeLayer.uploadGeom(gl, 0, this.teeLayer.count);
-        }
-        if (tr.teeStartColor && tr.teeTargetColor) {
-          lerpUint8(this.teeLayer.colorData, tr.teeStartColor, tr.teeTargetColor, tr.teeTargetColor.length, t);
-          this.teeLayer.uploadColor(gl, 0, this.teeLayer.count);
-        }
-        if (tr.tipStartGeom && tr.tipTargetGeom) {
-          lerpFloat32(this.tipLayer.geomData, tr.tipStartGeom, tr.tipTargetGeom, tr.tipTargetGeom.length, t);
-          this.tipLayer.uploadGeom(gl, 0, this.tipLayer.count);
-        }
-        if (tr.tipStartColor && tr.tipTargetColor) {
-          lerpUint8(this.tipLayer.colorData, tr.tipStartColor, tr.tipTargetColor, tr.tipTargetColor.length, t);
-          this.tipLayer.uploadColor(gl, 0, this.tipLayer.count);
-        }
-        if (tr.confStartGeom && tr.confTargetGeom) {
-          lerpFloat32(this.confLayer.geomData, tr.confStartGeom, tr.confTargetGeom, tr.confTargetGeom.length, t);
-          this.confLayer.uploadGeom(gl, 0, this.confLayer.count);
-        }
-        if (tr.confStartColor && tr.confTargetColor) {
-          lerpUint8(this.confLayer.colorData, tr.confStartColor, tr.confTargetColor, tr.confTargetColor.length, t);
-          this.confLayer.uploadColor(gl, 0, this.confLayer.count);
-        }
-        this.render();
-        if (rawT < 1) {
-          tr.rafId = window.requestAnimationFrame(step);
-        } else {
-          this.transition = null;
-        }
-      };
-      tr.rafId = window.requestAnimationFrame(step);
+      this.startTransition(tr);
       return;
     }
 
@@ -1396,7 +1683,11 @@ export class WebGLTreeRenderer {
     gl.useProgram(this.segProg);
     gl.uniform2f(this.segResLoc, this.cssWidth, this.cssHeight);
     gl.uniform1f(this.segDprLoc, dpr);
-    this.teeLayer.draw(gl);
+    if (this.teeAlphaScale > 0) {
+      gl.uniform1f(this.segAlphaLoc, this.teeAlphaScale);
+      this.teeLayer.draw(gl);
+    }
+    gl.uniform1f(this.segAlphaLoc, 1.0);
     this.stemLayer.draw(gl);
 
     // 2. Tip Circles
@@ -1411,6 +1702,7 @@ export class WebGLTreeRenderer {
       gl.useProgram(this.segProg);
       gl.uniform2f(this.segResLoc, this.cssWidth, this.cssHeight);
       gl.uniform1f(this.segDprLoc, dpr);
+      gl.uniform1f(this.segAlphaLoc, 1.0);
       this.confLayer.draw(gl);
     }
 
@@ -1421,6 +1713,7 @@ export class WebGLTreeRenderer {
   public destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.pendingLayoutSnapshot = null;
     this.cancelTransition(false);
     this.attachInteractionTarget(null);
     this.canvas.removeEventListener("webglcontextlost", this.onContextLostBound, false);

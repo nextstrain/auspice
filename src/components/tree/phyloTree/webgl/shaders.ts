@@ -82,6 +82,7 @@ in float v_cap;
 in vec4 v_color;
 
 uniform float u_dpr;
+uniform float u_alphaScale;
 
 out vec4 fragColor;
 
@@ -102,7 +103,7 @@ void main() {
   float cov = clamp(0.5 - dist * u_dpr, 0.0, 1.0);
   if (cov <= 0.0) discard;
 
-  float alpha = v_color.a * cov;
+  float alpha = v_color.a * cov * u_alphaScale;
   fragColor = vec4(v_color.rgb * alpha, alpha);
 }
 `;
