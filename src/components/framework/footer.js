@@ -209,6 +209,68 @@ const CollapseTitle = ({name, isExpanded=false}) => (
   </TitleContainer>
 );
 
+/**
+ * Lazily renders the filter chips for a single footer section only once the user
+ * expands that section. Avoids mounting tens of thousands of hidden <SimpleFilter>
+ * DOM nodes on page load for large trees, without relying on react-collapsible's
+ * `lazyRender` prop (which leaves scrollHeight=0 on first open).
+ */
+class FooterFilterSection extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasBeenOpened: false };
+  }
+
+  handleOpening = () => {
+    if (!this.state.hasBeenOpened) {
+      this.setState({ hasBeenOpened: true });
+    }
+  };
+
+  render() {
+    const { filterName, title, totalStateCount, activeFilters, dispatch } = this.props;
+    let body = null;
+    if (this.state.hasBeenOpened) {
+      const activeSet = new Set(
+        (activeFilters[filterName] || []).filter((x) => x.active).map((x) => x.value)
+      );
+      body = (
+        <div className="filterList">
+          <Flex wrap="wrap" justifyContent="flex-start" alignItems="center">
+            {Array.from(totalStateCount.keys())
+              .filter((itemName) => isValueValid(itemName)) // remove invalid values present across the tree
+              .sort() // filters are sorted alphabetically
+              .map((itemName) => (
+                <SimpleFilter
+                  key={itemName}
+                  active={activeSet.has(itemName)}
+                  onClick={() => dispatchFilter(dispatch, activeFilters, filterName, itemName)}
+                >
+                  <span>
+                    {`${itemName} (${totalStateCount.get(itemName)})`}
+                  </span>
+                </SimpleFilter>
+              ))}
+          </Flex>
+        </div>
+      );
+    }
+    return (
+      <div>
+        <Collapsible
+          triggerWhenOpen={<CollapseTitle name={title} isExpanded />}
+          trigger={<CollapseTitle name={title} />}
+          triggerStyle={{cursor: "pointer", textDecoration: "none"}}
+          transitionTime={100}
+          onOpening={this.handleOpening}
+        >
+          {body}
+        </Collapsible>
+      </div>
+    );
+  }
+}
+
 
 @connect((state) => {
   return {
@@ -222,19 +284,15 @@ const CollapseTitle = ({name, isExpanded=false}) => (
 })
 class Footer extends React.Component {
   shouldComponentUpdate(nextProps) {
-    if (this.props.tree.version !== nextProps.tree.version ||
-    this.props.browserDimensions !== nextProps.browserDimensions) {
-      return true;
-    } else if (Object.keys(this.props.activeFilters) !== Object.keys(nextProps.activeFilters)) {
-      return true;
-    } else if (Object.keys(this.props.activeFilters).length > 0) {
-      for (const name of this.props.activeFilters) {
-        if (this.props.activeFilters[name] !== nextProps.activeFilters[name]) {
-          return true;
-        }
-      }
-    }
-    return false;
+    return (
+      this.props.tree.version !== nextProps.tree.version ||
+      this.props.totalStateCounts !== nextProps.totalStateCounts ||
+      this.props.browserDimensions !== nextProps.browserDimensions ||
+      this.props.width !== nextProps.width ||
+      this.props.activeFilters !== nextProps.activeFilters ||
+      this.props.filtersInFooter !== nextProps.filtersInFooter ||
+      this.props.metadata !== nextProps.metadata
+    );
   }
 
   displayFilter(filterName) {
@@ -242,41 +300,18 @@ class Footer extends React.Component {
     const totalStateCount = this.props.totalStateCounts[filterName];
     if (!totalStateCount) return null;
     const filterTitle = this.props.metadata.colorings[filterName] ? this.props.metadata.colorings[filterName].title : filterName;
-    const activeFilterItems = (this.props.activeFilters[filterName] || []).filter((x) => x.active).map((x) => x.value);
     const title = (<div>
       {t("Filter by {{filterTitle}}", {filterTitle: filterTitle}) + ` (n=${totalStateCount.size})`}
       {this.props.activeFilters?.[filterName]?.length ? removeFiltersButton(this.props.dispatch, [filterName], "inlineRight", t("Clear {{filterName}} filter", { filterName: filterName})) : null}
     </div>);
     return (
-      <div>
-        <Collapsible
-          triggerWhenOpen={<CollapseTitle name={title} isExpanded />}
-          trigger={<CollapseTitle name={title} />}
-          triggerStyle={{cursor: "pointer", textDecoration: "none"}}
-          transitionTime={100}
-        >
-          <div className='filterList'>
-            <Flex wrap="wrap" justifyContent="flex-start" alignItems="center">
-              {
-                Array.from(totalStateCount.keys())
-                  .filter((itemName) => isValueValid(itemName)) // remove invalid values present across the tree
-                  .sort() // filters are sorted alphabetically
-                  .map((itemName) => (
-                    <SimpleFilter
-                      key={itemName}
-                      active={activeFilterItems.indexOf(itemName) !== -1}
-                      onClick={() => dispatchFilter(this.props.dispatch, this.props.activeFilters, filterName, itemName)}
-                    >
-                      <span>
-                        {`${itemName} (${totalStateCount.get(itemName)})`}
-                      </span>
-                    </SimpleFilter>
-                  ))
-              }
-            </Flex>
-          </div>
-        </Collapsible>
-      </div>
+      <FooterFilterSection
+        filterName={filterName}
+        title={title}
+        totalStateCount={totalStateCount}
+        activeFilters={this.props.activeFilters}
+        dispatch={this.props.dispatch}
+      />
     );
   }
 

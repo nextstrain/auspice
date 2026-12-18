@@ -312,7 +312,12 @@ class Map extends React.Component {
     const dataChanged = (!nextProps.treeLoaded || this.props.treeVersion !== nextProps.treeVersion);
     const colorByChanged = (nextProps.colorScaleVersion !== this.props.colorScaleVersion);
     if (mapIsDrawn && (geoResolutionChanged || dataChanged || colorByChanged || transmissionLinesToggleChanged)) {
-      this.state.d3DOMNode.selectAll("*").remove();
+      if (this.state.d3DOMNode) {
+        const svgNode = this.state.d3DOMNode.node();
+        while (svgNode && svgNode.firstChild) {
+          svgNode.removeChild(svgNode.firstChild);
+        }
+      }
       this.setState({
         d3elems: null,
         demeData: null,

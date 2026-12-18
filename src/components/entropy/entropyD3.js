@@ -14,10 +14,19 @@ import { nucleotide_gene } from "../../util/globals";
 import { getCdsByName, getNucCoordinatesFromAaPos, getCdsRangeLocalFromRangeGenome,
   nucleotideToAaPosition} from "../../util/entropy";
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+
 /* Keyboard keys which, while held, enable mousewheel zooming (see
  * _setUpMousewheelZooming). Bound globally via Mousetrap, so destroy() must
  * unbind them when the chart goes away. */
 const zoomKeys = ["option", "shift"];
+
+function clearSvgDirectChildren(svgSelection) {
+  const node = svgSelection.node();
+  while (node && node.firstChild) {
+    node.removeChild(node.firstChild);
+  }
+}
 
 /* EntropyChart uses D3 for visualisation. There are 2 methods exposed to
  * keep the visualisation in sync with React:
@@ -40,7 +49,7 @@ EntropyChart.prototype.render = function render(props) {
   this.showCounts = props.showCounts;
   this.bars = props.bars;
   this._setSelectedNodes();
-  this.svg.selectAll("*").remove(); /* tear things down */
+  clearSvgDirectChildren(this.svg); /* tear things down in O(groups) DOM ops */
   this._calcOffsets(props.width, props.height);
   this._createGroups();
   this._setScales(props.maxYVal);
@@ -114,7 +123,7 @@ EntropyChart.prototype.update = function update({
 EntropyChart.prototype.destroy = function destroy() {
   // Mousetrap.unbind(zoomKeys, "keydown");
   // Mousetrap.unbind(zoomKeys, "keyup");
-  this.svg.selectAll("*").remove();
+  clearSvgDirectChildren(this.svg);
 }
 
 /* "PRIVATE" PROTOTYPES */
@@ -508,10 +517,43 @@ EntropyChart.prototype._drawLoadingState = function _drawLoadingState() {
     .text('data loading')
 }
 
+EntropyChart.prototype._attachMainBarsListeners = function _attachMainBarsListeners(gNode) {
+  if (!gNode || gNode._delegatedListenersAttached) return;
+  gNode.addEventListener("mouseover", (event) => {
+    const d = event.target && event.target.__data__;
+    if (!d) return;
+    this.callbacks.onHover({
+      d3event: event,
+      tooltip: this.aa ? this._mainTooltipAa(d) : this._mainTooltipNuc(d),
+    });
+  });
+  gNode.addEventListener("mouseout", (event) => {
+    const d = event.target && event.target.__data__;
+    if (!d) return;
+    this.callbacks.onLeave(d);
+  });
+  gNode.addEventListener("click", (event) => {
+    const d = event.target && event.target.__data__;
+    if (!d) return;
+    this.callbacks.onClick(d);
+  });
+  gNode._delegatedListenersAttached = true;
+};
+
 /* draw the bars (for each base / aa) */
 EntropyChart.prototype._drawBars = function _drawBars() {
   if (!this.okToDrawBars) {return;}
-  this._groups.mainBars.selectAll("*").remove();
+
+  /* Replace the mainBars <g> with an empty shallow clone to remove up to ~20k bar
+   * elements in a single DOM operation (1 MutationRecord instead of 20k). */
+  const oldNode = this._groups.mainBars.node();
+  if (oldNode && oldNode.parentNode && oldNode.firstChild) {
+    const fresh = oldNode.cloneNode(false);
+    oldNode.parentNode.replaceChild(fresh, oldNode);
+    this._groups.mainBars = select(fresh);
+  }
+  const gNode = this._groups.mainBars.node();
+  this._attachMainBarsListeners(gNode);
 
   // bars may be undefined when the underlying data is marked as stale but the panel's still rendered
   // (it's necessarily off-screen for this to occur, but we still call rendering code)
@@ -535,44 +577,57 @@ EntropyChart.prototype._drawBars = function _drawBars() {
     return;
   }
 
-  /* Calculate bar width */
-  const validXPos = this.scales.xMain.domain()[0]; // any value inside the scale's domain will do
-  let barWidth = this.scales.xMain(validXPos+1) - this.scales.xMain(validXPos); // pixels between 2 nucleotides
+  /* Calculate bar width and inline linear scale coefficients */
+  const xDomain = this.scales.xMain.domain();
+  const xRange = this.scales.xMain.range();
+  const xDom0 = xDomain[0];
+  const xDom1 = xDomain[1];
+  const xRange0 = xRange[0];
+  const xK = xDom1 !== xDom0 ? (xRange[1] - xRange0) / (xDom1 - xDom0) : 0;
+
+  const yDomain = this.scales.y.domain();
+  const yRange = this.scales.y.range();
+  const yDom0 = yDomain[0];
+  const yDom1 = yDomain[1];
+  const yRange0 = yRange[0];
+  const yK = yDom1 !== yDom0 ? (yRange[1] - yRange0) / (yDom1 - yDom0) : 0;
+
+  let barWidth = xK; // pixels between 2 nucleotides
   if (this.aa) barWidth *= 3;           // pixels between 2 amino acids
   barWidth *= 0.9;                      // allow padding between bars
   if (barWidth < 1.5) barWidth = 1.5;   // minimum bar width of 1.5px
 
-  const barSvgId = this.aa ? (d) => `cds-${this.selectedCds.name}-${d.codon}` : (d) => "nt" + d.x;
+  const barWidthStr = String(barWidth);
+  const barWidthHalf = barWidth / 2; // shift bars left by half-a-bar so center & tick line up
+  const heightMainBars = this.offsets.heightMainBars;
+  const isAa = this.aa;
+  const cdsPrefix = isAa ? `cds-${this.selectedCds.name}-` : "nt";
 
-  const barWidthHalf = barWidth/2; // we'll shift the bars x-values left by half-a-bar so the center & tick line up
+  /* Cull bars outside the current xMain viewport (clipPath hid them previously,
+   * but still paid full DOM creation & layout cost for all ~20k bars on zoom/brush). */
+  const domainPad = xK > 0 ? Math.max(barWidthHalf / xK + 1, isAa ? 4 : 2) : (isAa ? 4 : 2);
+  const minVisible = Math.min(xDom0, xDom1) - domainPad;
+  const maxVisible = Math.max(xDom0, xDom1) + domainPad;
 
-  this._groups.mainBars
-    .selectAll(".bar")
-    .data(this.bars)
-    .enter().append("rect")
-    .attr("class", "bar")
-    .attr("id", barSvgId)
-    .attr("x", (d) => this.aa ?
-      this.scales.xMain((d.codon-1)*3+2) - barWidthHalf :
-      this.scales.xMain(d.x) - barWidthHalf
-    )
-    .attr("y", (d) => this.scales.y(d.y))
-    .attr("width", barWidth)
-    .attr("height", (d) => this.offsets.heightMainBars - this.scales.y(d.y))
-    .style("fill", darkGrey)
-    .on("mouseover", (d) => {
-      this.callbacks.onHover({
-        d3event,
-        tooltip: this.aa ? this._mainTooltipAa(d) : this._mainTooltipNuc(d),
-      })
-    })
-    .on("mouseout", (d) => {
-      this.callbacks.onLeave(d);
-    })
-    .on("click", (d) => {
-      this.callbacks.onClick(d);
-    })
-    .style("cursor", "pointer");
+  const frag = document.createDocumentFragment();
+  const bars = this.bars;
+  for (let i = 0; i < bars.length; i++) {
+    const d = bars[i];
+    const domainX = isAa ? (d.codon - 1) * 3 + 2 : d.x;
+    if (domainX < minVisible || domainX > maxVisible) continue;
+    const xPx = xRange0 + (domainX - xDom0) * xK - barWidthHalf;
+    const yPx = yRange0 + (d.y - yDom0) * yK;
+    const el = document.createElementNS(SVG_NS, "rect");
+    el.__data__ = d;
+    el.setAttribute("class", "bar");
+    el.setAttribute("id", isAa ? `${cdsPrefix}${d.codon}` : `${cdsPrefix}${d.x}`);
+    el.setAttribute("x", String(xPx));
+    el.setAttribute("y", String(yPx));
+    el.setAttribute("width", barWidthStr);
+    el.setAttribute("height", String(heightMainBars - yPx));
+    frag.appendChild(el);
+  }
+  gNode.appendChild(frag);
 
   this._highlightSelectedBars();
 };
@@ -1053,7 +1108,10 @@ EntropyChart.prototype._createGroups = function _createGroups() {
   this._groups.mainBars = this.svg.append("g")
     .attr("id", "mainBars")
     .attr("clip-path", "url(#clip)")
-    .attr("transform", "translate(" + this.offsets.x1Narrow + "," + this.offsets.mainY1 + ")");
+    .attr("transform", "translate(" + this.offsets.x1Narrow + "," + this.offsets.mainY1 + ")")
+    .style("fill", darkGrey)
+    .style("cursor", "pointer");
+  this._attachMainBarsListeners(this._groups.mainBars.node());
 
   this._groups.navBrush = this.svg.append("g")
     .attr("id", "navBrush")
