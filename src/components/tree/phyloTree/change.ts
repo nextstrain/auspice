@@ -151,7 +151,36 @@ export const modifySVG = function modifySVG(
   const updateBranchSD = elemsToUpdate.has(".branch.S") && svgPropsToUpdate.has("d");
   const updateBranchTD = elemsToUpdate.has(".branch.T") && svgPropsToUpdate.has("d");
 
-  if (!transitionTime) {
+  if (this.useWebGL && this.webglRenderer) {
+    const keepConf =
+      !extras.removeConfidences &&
+      !extras.showConfidences &&
+      elemsToUpdate.has(".conf") &&
+      this.confidencesInSVG &&
+      shouldDisplayTemporalConfidence(true, this.distance, this.layout);
+    this.webglRenderer.applyIncrementalUpdate({
+      updateTips,
+      tipXY: svgPropsToUpdate.has("cx") || svgPropsToUpdate.has("cy"),
+      tipR: svgPropsToUpdate.has("r"),
+      tipColor: svgPropsToUpdate.has("fill") || svgPropsToUpdate.has("stroke"),
+      tipVis: svgPropsToUpdate.has("visibility"),
+      updateBranchGeom: updateBranchTD,
+      updateBranchStemOnly: updateBranchSD && !updateBranchTD,
+      updateBranchWidth: updateBranchStyles && svgPropsToUpdate.has("stroke-width"),
+      updateBranchColor: updateBranchStyles && svgPropsToUpdate.has("stroke"),
+      updateBranchVis: updateBranchStyles && svgPropsToUpdate.has("visibility"),
+      updateConf: keepConf,
+      transitionTime,
+    });
+    if (this.vaccines) {
+      if (elemsToUpdate.has(".vaccineDottedLine")) {
+        genericSelectAndModify(this.svg, ".vaccineDottedLine", createUpdateCall(".vaccineDottedLine", svgPropsToUpdate), transitionTime);
+      }
+      if (elemsToUpdate.has(".vaccineCross")) {
+        genericSelectAndModify(this.svg, ".vaccineCross", createUpdateCall(".vaccineCross", svgPropsToUpdate), transitionTime);
+      }
+    }
+  } else if (!transitionTime) {
     /* Zero-duration fast path: update cached SVG DOM refs directly in a single pass
      * over this.nodes, avoiding full-SVG querySelectorAll, d3-transition interpolation,
      * getPropertyValue/d3-color parsing, and timerFlush overhead. */
@@ -265,8 +294,10 @@ export const modifySVG = function modifySVG(
     this.drawConfidence(); /* see comment above */
   } else if (elemsToUpdate.has(".conf") && this.confidencesInSVG) {
     if (shouldDisplayTemporalConfidence(true, this.distance, this.layout)) {
-      updateCall = createUpdateCall(".conf", svgPropsToUpdate);
-      genericSelectAndModify(this.svg, ".conf", updateCall, transitionTime);
+      if (!this.useWebGL) {
+        updateCall = createUpdateCall(".conf", svgPropsToUpdate);
+        genericSelectAndModify(this.svg, ".conf", updateCall, transitionTime);
+      }
     } else {
       this.removeConfidence(); /* see comment above */
     }
@@ -311,10 +342,10 @@ export const modifySVGInStages = function modifySVGInStages(
   elemsToUpdate.delete(".tip");
   this.hideGrid();
 
-  /* When transitions are skipped (e.g. large trees with skipTreeAnimation=true, or rapid
-   * clicks), avoid the 100k per-element removeChild/opacity transitions and the 1000ms tip
-   * move animation (whose moved circles were immediately deleted and redrawn anyway). */
-  if (!transitionTimeFadeOut) {
+  /* In WebGL2 mode, or when transitions are skipped (e.g. large trees with
+   * skipTreeAnimation=true, or rapid clicks), avoid the 100k per-element removeChild
+   * transitions and the 1000ms tip move animation. */
+  if (this.useWebGL || !transitionTimeFadeOut) {
     const branchLabelKey = extras.newBranchLabellingKey || this.params.branchLabelKey;
     this.hideTemporalSlice();
     this.removeMeasurementsColoringCrosshair();
@@ -330,6 +361,9 @@ export const modifySVGInStages = function modifySVGInStages(
     if (this.params.showGrid) this.addGrid();
     this.updateTipLabels();
     this.drawTips();
+    if (this.useWebGL && this.webglRenderer) {
+      this.webglRenderer.render();
+    }
     if (this.vaccines) this.drawVaccines();
     if (this.measurementsColorGrouping) {
       this.drawMeasurementsColoringCrosshair();
@@ -654,6 +688,9 @@ export const change = function change(
     this.drawBranches();
     this.updateTipLabels();
     this.drawTips();
+    if (this.useWebGL && this.webglRenderer) {
+      this.webglRenderer.render();
+    }
     this.drawBranchLabels(this.params.branchLabelKey);
     if (this.vaccines) this.drawVaccines();
     if (this.regression) this.drawRegression();

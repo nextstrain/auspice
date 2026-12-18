@@ -8,8 +8,30 @@ import { select, Selection } from "d3-selection";
 import { area } from "d3-shape";
 import { Focus, Layout, ScatterVariables } from "../../../reducers/controls";
 import { ReduxNode, Visibility, StreamSummary, TreeState, FocusNodes} from "../../../reducers/tree/types";
+import { WebGLTreeRenderer } from "./webgl/renderer";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
+
+function attachTreeRef(svgNode: any, tree: PhyloTreeType | undefined): void {
+  if (svgNode) {
+    svgNode.__phyloTree = tree;
+  }
+}
+
+function shouldUseWebGL(canvas?: HTMLCanvasElement | null): boolean {
+  if (!canvas) return false;
+  if (typeof window !== "undefined") {
+    const win: any = window;
+    if (win.__AUSPICE_RENDERER__ === "svg") return false;
+    try {
+      const search = window.location && window.location.search;
+      if (search && search.indexOf("renderer=svg") !== -1) return false;
+    } catch (_e) {
+      // ignore
+    }
+  }
+  return WebGLTreeRenderer.isSupported(canvas);
+}
 
 function setBoundDatum(el: any, d: PhyloNode): void {
   el.__data__ = d;
@@ -73,6 +95,8 @@ export const render = function render(
   this: PhyloTreeType,
 {
   svg,
+  bgSvg,
+  canvas,
   layout,
   distance,
   focus,
@@ -92,8 +116,14 @@ export const render = function render(
   streams,
   focusNodes,
 }: {
-  /** the svg into which the tree is drawn */
+  /** the svg into which the tree (or WebGL2 foreground overlays) is drawn */
   svg: Selection<SVGSVGElement | null, unknown, null, unknown>
+
+  /** optional background svg behind the WebGL2 canvas (for temporal slice & gridlines) */
+  bgSvg?: Selection<SVGSVGElement | null, unknown, null, unknown>
+
+  /** optional canvas element enabling hardware-accelerated WebGL2 rendering */
+  canvas?: HTMLCanvasElement | null
 
   /** the layout to be used, e.g. "rect" */
   layout: Layout
@@ -147,6 +177,19 @@ export const render = function render(
 }): void {
   timerStart("phyloTree render()");
   this.svg = svg;
+  this.bgSvg = bgSvg;
+  if (this.webglRenderer) {
+    this.webglRenderer.destroy();
+    this.webglRenderer = undefined;
+  }
+  this.useWebGL = shouldUseWebGL(canvas);
+  if (this.useWebGL && canvas) {
+    this.webglRenderer = new WebGLTreeRenderer(canvas, this);
+    this.webglRenderer.attachInteractionTarget(svg.node());
+    attachTreeRef(svg.node(), this);
+  } else {
+    attachTreeRef(svg.node(), undefined);
+  }
   this.params = {
     ...this.params,
     ...parameters
@@ -193,6 +236,9 @@ export const render = function render(
   if (this.regression) this.drawRegression();
   this.confidencesInSVG = false;
   if (drawConfidence) this.drawConfidence();
+  if (this.useWebGL && this.webglRenderer) {
+    this.webglRenderer.render();
+  }
 
   this.timeLastRenderRequested = Date.now();
   timerEnd("phyloTree render()");
@@ -279,6 +325,11 @@ export const drawMeasurementsColoringCrosshair = function drawMeasurementsColori
  */
 export const drawTips = function drawTips(this: PhyloTreeType): void {
   timerStart("drawTips");
+  if (this.useWebGL && this.webglRenderer) {
+    this.webglRenderer.rebuildTips(false);
+    timerEnd("drawTips");
+    return;
+  }
   const params = this.params;
   if (!("tips" in this.groups)) {
     this.groups.tips = this.svg.append("g").attr("id", "tips").attr("clip-path", "url(#treeClip)")
@@ -372,6 +423,11 @@ export const strokeForBranch = (
  */
 export const drawBranches = function drawBranches(this: PhyloTreeType): void {
   timerStart("drawBranches");
+  if (this.useWebGL && this.webglRenderer) {
+    this.webglRenderer.rebuildBranches(false);
+    timerEnd("drawBranches");
+    return;
+  }
   const params = this.params;
   const showStreams = this.params.showStreamTrees;
   const defaultStroke = params.branchStroke;
@@ -516,10 +572,22 @@ export const removeRegression = function removeRegression(this: PhyloTreeType): 
  * add and remove elements from tree, initial render
  */
 export const clearSVG = function clearSVG(this: PhyloTreeType): void {
-  const svgNode = this.svg.node();
+  if (this.webglRenderer) {
+    this.webglRenderer.destroy();
+    this.webglRenderer = undefined;
+  }
+  this.useWebGL = false;
+  const svgNode = this.svg ? this.svg.node() : null;
+  attachTreeRef(svgNode, undefined);
   if (svgNode) {
     while (svgNode.firstChild) {
       svgNode.removeChild(svgNode.firstChild);
+    }
+  }
+  const bgNode = this.bgSvg ? this.bgSvg.node() : null;
+  if (bgNode) {
+    while (bgNode.firstChild) {
+      bgNode.removeChild(bgNode.firstChild);
     }
   }
   this.groups = {};
@@ -612,11 +680,19 @@ const handleBranchHoverColor = (
 
 export const branchStrokeForLeave = function branchStrokeForLeave(d: PhyloNode): void {
   if (!d) { return; }
+  if (d.that.useWebGL && d.that.webglRenderer) {
+    d.that.webglRenderer.setHoveredBranch(null);
+    return;
+  }
   handleBranchHoverColor(d, d.n.parent.shell.branchStroke, d.branchStroke);
 };
 
 export const branchStrokeForHover = function branchStrokeForHover(d: PhyloNode): void {
   if (!d) { return; }
+  if (d.that.useWebGL && d.that.webglRenderer) {
+    d.that.webglRenderer.setHoveredBranch(d);
+    return;
+  }
   handleBranchHoverColor(d, getEmphasizedColor(d.n.parent.shell.branchStroke), getEmphasizedColor(d.branchStroke));
 };
 
@@ -651,6 +727,28 @@ export const setClipMask = function setClipMask(this: PhyloTreeType): void {
       .attr("y", y0)
       .attr("width", width)
       .attr("height", height);
+  }
+
+  if (this.useWebGL && this.bgSvg) {
+    if (!this.groups.bgClipPath) {
+      this.groups.bgClipPath = this.bgSvg.append("g").attr("id", `bgClipGroup_${this.id}`);
+      this.groups.bgClipPath.append("clipPath")
+          .attr("id", `treeClipBg_${this.id}`)
+        .append("rect")
+          .attr("x", x0)
+          .attr("y", y0)
+          .attr("width", width)
+          .attr("height", height);
+    } else {
+      this.groups.bgClipPath.select("rect")
+        .attr("x", x0)
+        .attr("y", y0)
+        .attr("width", width)
+        .attr("height", height);
+    }
+  }
+  if (this.useWebGL && this.webglRenderer) {
+    this.webglRenderer.setClipRect(x0, y0, width, height);
   }
 
 };

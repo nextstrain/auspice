@@ -13,7 +13,9 @@ import { getEmphasizedColor } from "../../../util/colorHelpers";
 
 export const onTipHover = function onTipHover(this: TreeComponent, d: PhyloNode): void {
   if (d.visibility !== NODE_VISIBLE) return;
-  if (d._elTip) {
+  if (d.that.useWebGL && d.that.webglRenderer) {
+    d.that.webglRenderer.setHoveredTip(d);
+  } else if (d._elTip) {
     d._elTip.setAttribute("r", String(d.r + 4));
   } else {
     const phylotree = d.that.params.orientation[0] === 1 ?
@@ -118,7 +120,9 @@ export const onBranchLeave = function onBranchLeave(this: TreeComponent, d: Phyl
 };
 
 export const onTipLeave = function onTipLeave(this: TreeComponent, d: PhyloNode): void {
-  if (this.state.hoveredNode) {
+  if (d.that.useWebGL && d.that.webglRenderer) {
+    d.that.webglRenderer.setHoveredTip(null);
+  } else if (this.state.hoveredNode) {
     if (d._elTip) {
       d._elTip.setAttribute("r", String(d.r));
     } else {
