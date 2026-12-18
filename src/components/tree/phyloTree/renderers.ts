@@ -9,6 +9,66 @@ import { area } from "d3-shape";
 import { Focus, Layout, ScatterVariables } from "../../../reducers/controls";
 import { ReduxNode, Visibility, StreamSummary, TreeState, FocusNodes} from "../../../reducers/tree/types";
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function setBoundDatum(el: any, d: PhyloNode): void {
+  el.__data__ = d;
+}
+
+function getBoundDatum(target: any): PhyloNode | undefined {
+  return target && target.__data__;
+}
+
+/**
+ * Replace a <g> group with a shallow clone of itself to clear all children in one
+ * DOM operation (1 MutationRecord instead of N — crucial when ReactTooltip's
+ * document-wide MutationObservers are active). Preserves z-order, id, clip-path,
+ * and group inline styles.
+ */
+export function clearGroupFast(
+  group: Selection<any, unknown, null, unknown>,
+): Selection<any, unknown, null, unknown> {
+  const oldNode: any = group.node();
+  if (!oldNode || !oldNode.parentNode || !oldNode.firstChild) return group;
+  const fresh = oldNode.cloneNode(false);
+  oldNode.parentNode.replaceChild(fresh, oldNode);
+  return select(fresh);
+}
+
+function ensureTipDelegatedListeners(tree: PhyloTreeType, gNode: any): void {
+  if (!gNode || gNode._delegatedListenersAttached) return;
+  gNode.addEventListener("mouseover", (e: Event) => {
+    const d = getBoundDatum(e.target);
+    if (d) tree.callbacks.onTipHover(d);
+  });
+  gNode.addEventListener("mouseout", (e: Event) => {
+    const d = getBoundDatum(e.target);
+    if (d) tree.callbacks.onTipLeave(d);
+  });
+  gNode.addEventListener("click", (e: Event) => {
+    const d = getBoundDatum(e.target);
+    if (d) tree.callbacks.onTipClick(d);
+  });
+  gNode._delegatedListenersAttached = true;
+}
+
+function ensureBranchDelegatedListeners(tree: PhyloTreeType, gNode: any): void {
+  if (!gNode || gNode._delegatedListenersAttached) return;
+  gNode.addEventListener("mouseover", (e: Event) => {
+    const d = getBoundDatum(e.target);
+    if (d) tree.callbacks.onBranchHover(d);
+  });
+  gNode.addEventListener("mouseout", (e: Event) => {
+    const d = getBoundDatum(e.target);
+    if (d) tree.callbacks.onBranchLeave(d);
+  });
+  gNode.addEventListener("click", (e: Event) => {
+    const d = getBoundDatum(e.target);
+    if (d) tree.callbacks.onBranchClick(d);
+  });
+  gNode._delegatedListenersAttached = true;
+}
+
 export const render = function render(
   this: PhyloTreeType,
 {
@@ -221,31 +281,49 @@ export const drawTips = function drawTips(this: PhyloTreeType): void {
   timerStart("drawTips");
   const params = this.params;
   if (!("tips" in this.groups)) {
-    this.groups.tips = this.svg.append("g").attr("id", "tips").attr("clip-path", "url(#treeClip)");
+    this.groups.tips = this.svg.append("g").attr("id", "tips").attr("clip-path", "url(#treeClip)")
+      /* constant tip presentation set once on the group and inherited, rather than written per-circle */
+      .style("pointer-events", "auto")
+      .style("cursor", "pointer")
+      .style("stroke-width", params.tipStrokeWidth); /* don't want branch thicknesses applied */
+  } else {
+    this.groups.tips = clearGroupFast(this.groups.tips);
   }
 
-  const nodes = (this.params.showStreamTrees ? this.nodes.filter((d) => !d.n.inStream) : this.nodes)
-    .filter((d) => !d.n.hasChildren);
+  const gNode: any = this.groups.tips.node();
+  ensureTipDelegatedListeners(this, gNode);
 
-  this.groups.tips
-    .selectAll(".tip")
-    .data(nodes)
-    .enter()
-    .append("circle")
-    .attr("class", "tip")
-    .attr("id", (d) => getDomId("tip", d.n.name))
-    .attr("cx", (d) => d.xTip)
-    .attr("cy", (d) => d.yTip)
-    .attr("r", (d) => d.r)
-    .on("mouseover", this.callbacks.onTipHover)
-    .on("mouseout", this.callbacks.onTipLeave)
-    .on("click", this.callbacks.onTipClick)
-    .style("pointer-events", "auto")
-    .style("visibility", (d) => d.visibility === NODE_VISIBLE ? "visible" : "hidden")
-    .style("fill", (d) => d.fill || params.tipFill)
-    .style("stroke", (d) => d.tipStroke || params.tipStroke)
-    .style("stroke-width", () => params.tipStrokeWidth) /* don't want branch thicknesses applied */
-    .style("cursor", "pointer");
+  const tplTip = document.createElementNS(SVG_NS, "circle");
+  tplTip.setAttribute("class", "tip");
+  tplTip.setAttribute("visibility", "visible");
+
+  const frag = document.createDocumentFragment();
+  const showStreams = this.params.showStreamTrees;
+  const defaultFill = params.tipFill;
+  const defaultStroke = params.tipStroke;
+  const allNodes = this.nodes;
+
+  for (let i = 0; i < allNodes.length; i++) {
+    const d = allNodes[i];
+    if (d.n.hasChildren || (showStreams && d.n.inStream)) {
+      d._elTip = undefined;
+      continue;
+    }
+    const el: any = tplTip.cloneNode(false);
+    setBoundDatum(el, d);
+    el.id = getDomId("tip", d.n.name);
+    el.setAttribute("cx", String(d.xTip));
+    el.setAttribute("cy", String(d.yTip));
+    el.setAttribute("r", String(d.r));
+    el.setAttribute("fill", d.fill || defaultFill);
+    el.setAttribute("stroke", d.tipStroke || defaultStroke);
+    if (d.visibility !== NODE_VISIBLE) {
+      el.setAttribute("visibility", "hidden");
+    }
+    d._elTip = el;
+    frag.appendChild(el);
+  }
+  gNode.appendChild(frag);
 
   timerEnd("drawTips");
 };
@@ -257,12 +335,11 @@ export const drawTips = function drawTips(this: PhyloTreeType): void {
  */
 export const getBranchVisibility = (d: PhyloNode): "visible" | "hidden" => {
   const hiddenSetting = d.n.node_attrs && d.n.node_attrs.hidden;
-  if (hiddenSetting &&
-    (
-      hiddenSetting === "always" ||
-      (hiddenSetting === "timetree" && d.that.distance === "num_date") ||
-      (hiddenSetting === "divtree" && d.that.distance === "div")
-    )
+  if (!hiddenSetting) return "visible";
+  if (
+    hiddenSetting === "always" ||
+    (hiddenSetting === "timetree" && d.that.distance === "num_date") ||
+    (hiddenSetting === "divtree" && d.that.distance === "div")
   ) {
     return "hidden";
   }
@@ -296,71 +373,92 @@ export const strokeForBranch = (
 export const drawBranches = function drawBranches(this: PhyloTreeType): void {
   timerStart("drawBranches");
   const params = this.params;
-
-  const nodes = (this.params.showStreamTrees ? this.nodes.filter((d) => !d.n.inStream) : this.nodes)
-  .filter((d) => d.displayOrder !== undefined);
-
+  const showStreams = this.params.showStreamTrees;
+  const defaultStroke = params.branchStroke;
+  const defaultStrokeWidth = params.branchStrokeWidth;
+  const allNodes = this.nodes;
 
   /* PART 1: draw the branch Ts (i.e. the bit connecting nodes parent branch ends to child branch beginnings)
   Only rectangular & radial trees have this, so we remove it for clock / unrooted layouts */
   if (!("branchTee" in this.groups)) {
-    this.groups.branchTee = this.svg.append("g").attr("id", "branchTee").attr("clip-path", "url(#treeClip)");
+    this.groups.branchTee = this.svg.append("g").attr("id", "branchTee").attr("clip-path", "url(#treeClip)")
+      /* constant tee presentation, inherited by the child paths */
+      .style("pointer-events", "auto")
+      .style("fill", "none");
+  } else {
+    this.groups.branchTee = clearGroupFast(this.groups.branchTee);
   }
   if (this.layout === "clock" || this.layout === "scatter" || this.layout === "unrooted") {
-    this.groups.branchTee.selectAll("*").remove();
+    for (let i = 0; i < allNodes.length; i++) {
+      allNodes[i]._elBranchT = undefined;
+    }
   } else {
-    this.groups.branchTee
-      .selectAll('.branch')
-      .data(nodes.filter((d) => d.n.hasChildren)) // only want internal nodes for the tee
-      .enter()
-      .append("path")
-      .attr("class", "branch T")
-      .attr("id", (d) => getDomId("branchT", d.n.name))
-      .attr("d", (d) => d.branch[1])
-      .style("stroke", (d) => d.branchStroke || params.branchStroke)
-      .style("stroke-width", (d) => d['stroke-width'] || params.branchStrokeWidth)
-      .style("visibility", getBranchVisibility)
-      .style("fill", "none")
-      .style("pointer-events", "auto")
-      .on("mouseover", this.callbacks.onBranchHover)
-      .on("mouseout", this.callbacks.onBranchLeave)
-      .on("click", this.callbacks.onBranchClick);
+    const teeNode: any = this.groups.branchTee.node();
+    ensureBranchDelegatedListeners(this, teeNode);
+    const tplBranchT = document.createElementNS(SVG_NS, "path");
+    tplBranchT.setAttribute("class", "branch T");
+    tplBranchT.setAttribute("visibility", "visible");
+    const teeFrag = document.createDocumentFragment();
+    for (let i = 0; i < allNodes.length; i++) {
+      const d = allNodes[i];
+      if (!d.n.hasChildren || d.displayOrder === undefined || (showStreams && d.n.inStream)) {
+        d._elBranchT = undefined;
+        continue;
+      }
+      const el: any = tplBranchT.cloneNode(false);
+      setBoundDatum(el, d);
+      el.id = getDomId("branchT", d.n.name);
+      el.setAttribute("d", d.branch[1]);
+      el.setAttribute("stroke", d.branchStroke || defaultStroke);
+      el.setAttribute("stroke-width", String(d["stroke-width"] || defaultStrokeWidth));
+      if (getBranchVisibility(d) !== "visible") {
+        el.setAttribute("visibility", "hidden");
+      }
+      d._elBranchT = el;
+      teeFrag.appendChild(el);
+    }
+    teeNode.appendChild(teeFrag);
   }
 
-  /* PART 2: draw the branch stems (i.e. the actual branches) */
-
-  /* PART 2a: Create linear gradient definitions which can be applied to branch stems for which
-  the start & end stroke colour is different */
-  if (!this.groups.branchGradientDefs) {
-    this.groups.branchGradientDefs = this.svg.append("defs");
-  }
-  this.groups.branchGradientDefs.selectAll("*").remove();
-  // TODO -- explore if duplicate <def> elements (e.g. same colours on each end) slow things down
-  this.updateColorBy();
-  /* PART 2b: Draw the stems */
+  /* PART 2: draw the branch stems (i.e. the actual branches).
+   * (SVG gradient strokes were disabled in 2020, so there is no gradient <defs> to build here.) */
   if (!("branchStem" in this.groups)) {
-    this.groups.branchStem = this.svg.append("g").attr("id", "branchStem").attr("clip-path", "url(#treeClip)");
+    this.groups.branchStem = this.svg.append("g").attr("id", "branchStem").attr("clip-path", "url(#treeClip)")
+      /* constant stem presentation, inherited by the child paths */
+      .style("pointer-events", "auto")
+      .style("stroke-linecap", "round")
+      .style("cursor", "pointer");
+  } else {
+    this.groups.branchStem = clearGroupFast(this.groups.branchStem);
   }
-  this.groups.branchStem
-    .selectAll('.branch')
-    .data(nodes)
-    .enter()
-    .append("path")
-    .attr("class", "branch S")
-    .attr("id", (d) => getDomId("branchS", d.n.name))
-    .attr("d", (d) => d.branch[0])
-    .style("stroke", (d) => {
-      if (!d.branchStroke) return params.branchStroke;
-      return strokeForBranch(d, "S");
-    })
-    .style("stroke-linecap", "round")
-    .style("stroke-width", (d) => d['stroke-width'] || params.branchStrokeWidth)
-    .style("visibility", getBranchVisibility)
-    .style("cursor", (d) => d.visibility === NODE_VISIBLE ? "pointer" : "default")
-    .style("pointer-events", "auto")
-    .on("mouseover", this.callbacks.onBranchHover)
-    .on("mouseout", this.callbacks.onBranchLeave)
-    .on("click", this.callbacks.onBranchClick);
+  const stemNode: any = this.groups.branchStem.node();
+  ensureBranchDelegatedListeners(this, stemNode);
+  const tplBranchS = document.createElementNS(SVG_NS, "path");
+  tplBranchS.setAttribute("class", "branch S");
+  tplBranchS.setAttribute("visibility", "visible");
+  const stemFrag = document.createDocumentFragment();
+  for (let i = 0; i < allNodes.length; i++) {
+    const d = allNodes[i];
+    if (d.displayOrder === undefined || (showStreams && d.n.inStream)) {
+      d._elBranchS = undefined;
+      continue;
+    }
+    const el: any = tplBranchS.cloneNode(false);
+    setBoundDatum(el, d);
+    el.id = getDomId("branchS", d.n.name);
+    el.setAttribute("d", d.branch[0]);
+    el.setAttribute("stroke", d.branchStroke || defaultStroke);
+    el.setAttribute("stroke-width", String(d["stroke-width"] || defaultStrokeWidth));
+    if (getBranchVisibility(d) !== "visible") {
+      el.setAttribute("visibility", "hidden");
+    }
+    if (d.visibility !== NODE_VISIBLE) {
+      el.style.cursor = "default";
+    }
+    d._elBranchS = el;
+    stemFrag.appendChild(el);
+  }
+  stemNode.appendChild(stemFrag);
 
   timerEnd("drawBranches");
 };
@@ -418,7 +516,19 @@ export const removeRegression = function removeRegression(this: PhyloTreeType): 
  * add and remove elements from tree, initial render
  */
 export const clearSVG = function clearSVG(this: PhyloTreeType): void {
-  this.svg.selectAll("*").remove();
+  const svgNode = this.svg.node();
+  if (svgNode) {
+    while (svgNode.firstChild) {
+      svgNode.removeChild(svgNode.firstChild);
+    }
+  }
+  this.groups = {};
+  for (let i = 0; i < this.nodes.length; i++) {
+    const d = this.nodes[i];
+    d._elTip = undefined;
+    d._elBranchS = undefined;
+    d._elBranchT = undefined;
+  }
 };
 
 
@@ -479,16 +589,24 @@ const handleBranchHoverColor = (
   if (!d) { return; }
 
   /* We want to emphasize the colour of the branch. How we do this depends on how the branch was rendered in the first place! */
-  const tel = d.that.svg.select("#"+getDomId("branchT", d.n.name));
-  if (!tel.empty()) { // Some displays don't have S & T parts of the branch
-    tel.style("stroke", c2);
+  if (d._elBranchT) {
+    d._elBranchT.setAttribute("stroke", c2);
+  } else {
+    const tel = d.that.svg.select("#"+getDomId("branchT", d.n.name));
+    if (!tel.empty()) { // Some displays don't have S & T parts of the branch
+      tel.attr("stroke", c2);
+    }
   }
 
   /* If we reinstate gradient stem colours this section must be updated; see the
   commit which added this comment for the previous implementation */
-  const sel = d.that.svg.select("#"+getDomId("branchS", d.n.name));
-  if (!sel.empty()) {
-    sel.style("stroke", c2);
+  if (d._elBranchS) {
+    d._elBranchS.setAttribute("stroke", c2);
+  } else {
+    const sel = d.that.svg.select("#"+getDomId("branchS", d.n.name));
+    if (!sel.empty()) {
+      sel.attr("stroke", c2);
+    }
   }
 };
 

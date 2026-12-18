@@ -106,7 +106,7 @@ class ColorBy extends React.Component {
           this.dispatchColorByGenotype(genotype);
         }
       }
-    } else {
+    } else if (colorBySelected && colorBySelected !== this.props.colorBy) {
       this.props.dispatch(changeColorBy(colorBySelected));
     }
   }

@@ -1,11 +1,11 @@
-import { timerFlush } from "d3-timer";
 import { NODE_VISIBLE } from "../../../util/globals";
 import { numericToDateObject, prettifyDate } from "../../../util/dateHelpers";
 import { getTraitFromNode } from "../../../util/treeMiscHelpers";
+import { clearGroupFast } from "./renderers";
 
 export const updateTipLabels = function updateTipLabels(dt) {
   if ("tipLabels" in this.groups) {
-    this.groups.tipLabels.selectAll("*").remove();
+    this.groups.tipLabels = clearGroupFast(this.groups.tipLabels);
   } else {
     this.groups.tipLabels = this.svg.append("g").attr("id", "tipLabels");
   }
@@ -13,23 +13,36 @@ export const updateTipLabels = function updateTipLabels(dt) {
   const tLFunc = this.callbacks.tipLabel;
   const xPad = this.params.tipLabelPadX;
   const yPad = this.params.tipLabelPadY;
+  const showStreams = this.params.showStreamTrees;
+  const breakL1 = this.params.tipLabelBreakL1;
+  const allNodes = this.nodes;
 
-  const inViewTips = (this.params.showStreamTrees ? this.nodes.filter((d) => !d.n.inStream) : this.nodes)
-    .filter((d) => !d.n.hasChildren).filter((d) => d.inView);
-
-  const inViewVisibleTips = inViewTips.filter((d) => d.visibility === NODE_VISIBLE);
+  let inViewTipCount = 0;
+  const inViewVisibleTips = [];
+  for (let i = 0; i < allNodes.length; i++) {
+    const d = allNodes[i];
+    if (d.n.hasChildren || !d.inView || (showStreams && d.n.inStream)) continue;
+    inViewTipCount++;
+    if (d.visibility === NODE_VISIBLE) {
+      inViewVisibleTips.push(d);
+      if (inViewVisibleTips.length >= breakL1) {
+        // Above threshold: no tip labels will be rendered, exit early
+        return;
+      }
+    }
+  }
 
   /* We show tip labels by checking the number of "inView & visible" tips */
-  if (inViewVisibleTips.length < this.params.tipLabelBreakL1) {
+  if (inViewVisibleTips.length < breakL1) {
     /* We calculate font size based on the total number of in view tips (both visible & non-visible) */
     let fontSize = this.params.tipLabelFontSizeL1;
-    if (inViewTips.length < this.params.tipLabelBreakL3) {
+    if (inViewTipCount < this.params.tipLabelBreakL3) {
       fontSize = this.params.tipLabelFontSizeL3;
-    } else if (inViewTips.length < this.params.tipLabelBreakL2) {
+    } else if (inViewTipCount < this.params.tipLabelBreakL2) {
       fontSize = this.params.tipLabelFontSizeL2;
     }
 
-    window.setTimeout(() => {
+    const renderLabels = () => {
       this.groups.tipLabels
         .selectAll(".tipLabel")
         .data(inViewVisibleTips)
@@ -42,13 +55,18 @@ export const updateTipLabels = function updateTipLabels(dt) {
         .style("font-size", fontSize.toString() + "px")
         .style("pointer-events", "none")
         .style("visibility", (d) => (d.visibility === NODE_VISIBLE ? "visible" : "hidden"));
-    }, dt);
+    };
+    if (dt) {
+      window.setTimeout(renderLabels, dt);
+    } else {
+      renderLabels();
+    }
   }
 };
 
 export const removeTipLabels = function removeTipLabels() {
   if ("tipLabels" in this.groups) {
-    this.groups.tipLabels.selectAll("*").remove();
+    this.groups.tipLabels = clearGroupFast(this.groups.tipLabels);
   }
 };
 
@@ -109,21 +127,20 @@ export const updateBranchLabels = function updateBranchLabels(dt) {
   );
   const labelSize = branchLabelSize(this.params.branchLabelKey);
   const fontWeight = branchLabelFontWeight(this.params.branchLabelKey);
-  this.groups.branchLabels
-    .selectAll(".branchLabel")
-    .transition().duration(dt)
+  const sel = this.groups.branchLabels.selectAll(".branchLabel");
+  const target = dt ? sel.transition().duration(dt) : sel;
+  target
     .attr("x", (d) => d.xTip - 5)
     .attr("y", (d) => d.yTip - this.params.branchLabelPadY)
     .style("visibility", visibility)
     .style("font-weight", fontWeight)
     .style("font-size", labelSize);
-  if (!dt) timerFlush();
 };
 
 export const removeBranchLabels = function removeBranchLabels() {
   this.params.branchLabelKey = undefined;
   if ("branchLabels" in this.groups) {
-    this.groups.branchLabels.selectAll("*").remove();
+    this.groups.branchLabels = clearGroupFast(this.groups.branchLabels);
   }
 };
 

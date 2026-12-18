@@ -36,6 +36,22 @@ const DEBOUNCE_TIME = 200;
 class FilterData extends React.Component {
   constructor(props) {
     super(props);
+    this.state = {
+      menuActivated: false
+    };
+    this._cachedOptions = null;
+    this._cachedOptionDeps = null;
+    this._cachedGenotypeOptions = null;
+    this._cachedGenotypeDeps = null;
+    this._cachedSampleOptions = null;
+    this._cachedSampleDeps = null;
+    this._debouncedLoadOptions = debounce((_input, callback) => {
+      callback(this.getOptions());
+    }, DEBOUNCE_TIME);
+  }
+
+  componentWillUnmount() {
+    this._debouncedLoadOptions.cancel();
   }
 
   getStyles() {
@@ -50,11 +66,124 @@ class FilterData extends React.Component {
   getFilterTitle(filterName) {
     return this.props.colorings && this.props.colorings[filterName] && this.props.colorings[filterName].title || filterName;
   }
+  getGenotypeOptions() {
+    const { canFilterByGenotype, nodes, nodesSecondTree } = this.props;
+    const deps = this._cachedGenotypeDeps;
+    if (
+      deps &&
+      deps[0] === canFilterByGenotype &&
+      deps[1] === nodes &&
+      deps[2] === nodesSecondTree
+    ) {
+      return this._cachedGenotypeOptions;
+    }
+    const genotypeOptions = [];
+    if (canFilterByGenotype && nodes) {
+      const observedGenotypes = collectGenotypeStates(nodes); // set of "nuc:123A", "S:418K", etc
+      const observedGenotypesSecondTree = nodesSecondTree ?
+        collectGenotypeStates(nodesSecondTree).difference(observedGenotypes) :
+        new Set();
+      Array.from(observedGenotypes)
+        .concat(Array.from(observedGenotypesSecondTree))
+        .sort()
+        .forEach((o) => {
+          genotypeOptions.push({
+            label: `genotype ${o}`,
+            value: [genotypeSymbol, o]
+          });
+        });
+    }
+    this._cachedGenotypeOptions = genotypeOptions;
+    this._cachedGenotypeDeps = [canFilterByGenotype, nodes, nodesSecondTree];
+    return genotypeOptions;
+  }
+
+  getSampleOptions() {
+    const { nodes, nodesSecondTree } = this.props;
+    const deps = this._cachedSampleDeps;
+    if (deps && deps[0] === nodes && deps[1] === nodesSecondTree) {
+      return this._cachedSampleOptions;
+    }
+    const sampleOptions = [];
+    if (nodes) {
+      const seenNames = nodesSecondTree ? new Set() : null;
+      for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
+        if (!n.hasChildren) {
+          if (seenNames) seenNames.add(n.name);
+          sampleOptions.push({
+            label: `sample → ${n.name}`,
+            value: [strainSymbol, n.name]
+          });
+        }
+      }
+      if (nodesSecondTree) {
+        for (let i = 0; i < nodesSecondTree.length; i++) {
+          const n = nodesSecondTree[i];
+          if (!n.hasChildren && !seenNames.has(n.name)) {
+            sampleOptions.push({
+              label: `sample → ${n.name}`,
+              value: [strainSymbol, n.name]
+            });
+          }
+        }
+      }
+    }
+    this._cachedSampleOptions = sampleOptions;
+    this._cachedSampleDeps = [nodes, nodesSecondTree];
+    return sampleOptions;
+  }
+
+  getOptions = () => {
+    const {
+      totalStateCounts,
+      totalStateCountsSecondTree,
+      activeFilters,
+      colorings,
+      canFilterByGenotype,
+      nodes,
+      nodesSecondTree,
+      measurementsOn,
+      measurementsFiltersMap,
+      measurementsFieldsMap,
+    } = this.props;
+    const deps = this._cachedOptionDeps;
+    if (
+      deps &&
+      deps[0] === totalStateCounts &&
+      deps[1] === totalStateCountsSecondTree &&
+      deps[2] === activeFilters &&
+      deps[3] === colorings &&
+      deps[4] === canFilterByGenotype &&
+      deps[5] === nodes &&
+      deps[6] === nodesSecondTree &&
+      deps[7] === measurementsOn &&
+      deps[8] === measurementsFiltersMap &&
+      deps[9] === measurementsFieldsMap
+    ) {
+      return this._cachedOptions;
+    }
+    const options = this.makeOptions();
+    this._cachedOptions = options;
+    this._cachedOptionDeps = [
+      totalStateCounts,
+      totalStateCountsSecondTree,
+      activeFilters,
+      colorings,
+      canFilterByGenotype,
+      nodes,
+      nodesSecondTree,
+      measurementsOn,
+      measurementsFiltersMap,
+      measurementsFieldsMap,
+    ];
+    return options;
+  };
+
   makeOptions = () => {
     /**
      * The <Select> component needs an array of options to display (and search across). We compute this
-     * by looping across each filter and calculating all valid options for each. This function runs
-     * each time a filter is toggled on / off.
+     * lazily on first focus/search and memoize the static genotype and sample lists across filter toggles.
      */
     const options = [];
 
@@ -69,16 +198,16 @@ class FilterData extends React.Component {
      */
     const coloringKeys = Object.keys(this.props.colorings||{});
     const unorderedTraitNames = [
-      ...Object.keys(this.props.totalStateCounts),
-      ...Object.keys(this.props.totalStateCountsSecondTree),
-    ]
+      ...Object.keys(this.props.totalStateCounts || {}),
+      ...Object.keys(this.props.totalStateCountsSecondTree || {}),
+    ];
     const traitNames = [
       ...coloringKeys.filter((name) => unorderedTraitNames.includes(name)),
       ...unorderedTraitNames.filter((name) => !coloringKeys.includes(name))
-    ]
+    ];
     for (const traitName of traitNames) {
       const traitData = new Set([
-        ...(this.props.totalStateCounts[traitName]?.keys() || []),
+        ...(this.props.totalStateCounts?.[traitName]?.keys() || []),
         ...(this.props.totalStateCountsSecondTree?.[traitName]?.keys() || []),
       ]);
 
@@ -97,44 +226,17 @@ class FilterData extends React.Component {
      * Genotype filter options are numerous, they're the set of all observed
      * mutations
      */
-    if (this.props.canFilterByGenotype) {
-      const observedGenotypes = collectGenotypeStates(this.props.nodes); // set of "nuc:123A", "S:418K", etc
-      const observedGenotypesSecondTree = this.props.nodesSecondTree ?
-        collectGenotypeStates(this.props.nodesSecondTree).difference(observedGenotypes) :
-        new Set();
-      Array.from(observedGenotypes)
-        .concat(Array.from(observedGenotypesSecondTree))
-        .sort()
-        .forEach((o) => {
-          options.push({
-            label: `genotype ${o}`,
-            value: [genotypeSymbol, o]
-          });
-        });
+    const genotypeOptions = this.getGenotypeOptions();
+    for (let i = 0; i < genotypeOptions.length; i++) {
+      options.push(genotypeOptions[i]);
     }
 
     /**
      * Add all (terminal) node names, calling each a "sample"
      */
-    const sampleNames = this.props.nodes
-      .filter((n) => !n.hasChildren)
-      .map((n) => n.name);
-    sampleNames.forEach((name) => {
-        options.push({
-          label: `sample → ${name}`,
-          value: [strainSymbol, name]
-        });
-      });
-    if (this.props.nodesSecondTree) {
-      const seenNames = new Set(sampleNames);
-      this.props.nodesSecondTree
-        .filter((n) => !n.hasChildren && !seenNames.has(n.name))
-        .forEach((n) => {
-          options.push({
-            label: `sample → ${n.name}`,
-            value: [strainSymbol, n.name]
-          });
-        });
+    const sampleOptions = this.getSampleOptions();
+    for (let i = 0; i < sampleOptions.length; i++) {
+      options.push(sampleOptions[i]);
     }
 
     if (this.props.measurementsOn && this.props.measurementsFiltersMap && this.props.measurementsFieldsMap) {
@@ -151,6 +253,12 @@ class FilterData extends React.Component {
     }
     return options;
   }
+
+  handleMenuOpen = () => {
+    if (!this.state.menuActivated) {
+      this.setState({ menuActivated: true });
+    }
+  };
   selectionMade = (sel) => {
     // Process measurement filters separately than tree filters
     if (sel._type === "measurements") {
@@ -187,10 +295,9 @@ class FilterData extends React.Component {
     });
   }
   render() {
-    // options only need to be calculated a single time per render, and by adding a debounce
-    // to `loadOptions` we don't slow things down by comparing queries to a large number of options
-    const options = this.makeOptions();
-    const loadOptions = debounce((input, callback) => callback(options), DEBOUNCE_TIME);
+    // Options are computed lazily on first focus/open and memoized, avoiding expensive
+    // genotype/sample option generation on initial page load and unrelated re-renders.
+    const defaultOptions = this.state.menuActivated ? this.getOptions() : false;
     const filterOption = (option, filter) => filter.toLowerCase().split(" ").every((word) => option.label.toLowerCase().includes(word));
     const styles = this.getStyles();
     const inUseFilters = this.summariseFilters();
@@ -204,8 +311,10 @@ class FilterData extends React.Component {
           name="filterQueryBox"
           placeholder="Type filter query here..."
           value={null}
-          defaultOptions
-          loadOptions={loadOptions}
+          defaultOptions={defaultOptions}
+          loadOptions={this._debouncedLoadOptions}
+          onFocus={this.handleMenuOpen}
+          onMenuOpen={this.handleMenuOpen}
           filterOption={filterOption}
           isClearable={false}
           isSearchable

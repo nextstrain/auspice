@@ -34,14 +34,23 @@ export const getAverageColorFromNodes = (nodes, nodeColors) => {
 * @return {list}
 */
 export const getExtraVals = (nodes, nodesToo, colorBy, providedVals) => {
-  let valsInTree = nodes.map((n) => getTraitFromNode(n, colorBy));
-  if (nodesToo) {
-    nodesToo.forEach((n) => valsInTree.push(getTraitFromNode(n, colorBy)));
-  }
-  valsInTree = [...new Set(valsInTree)];
-  return valsInTree
-    .filter((x) => providedVals.indexOf(x) === -1)
-    .filter((x) => isValueValid(x));
+  const providedSet = new Set(providedVals);
+  const seen = new Set();
+  const extra = [];
+  const scan = (arr) => {
+    for (let i = 0; i < arr.length; i++) {
+      const val = getTraitFromNode(arr[i], colorBy);
+      if (!seen.has(val)) {
+        seen.add(val);
+        if (!providedSet.has(val) && isValueValid(val)) {
+          extra.push(val);
+        }
+      }
+    }
+  };
+  scan(nodes);
+  if (nodesToo) scan(nodesToo);
+  return extra;
 };
 
 
@@ -58,9 +67,7 @@ export const getTipColorAttribute = (node, colorScale) => {
 /* takes around 2ms on a 2000 tip tree */
 export const calcNodeColor = (tree, colorScale) => {
   if (tree && tree.nodes && colorScale && colorScale.colorBy) {
-    const nodeColorAttr = tree.nodes.map((n) => getTipColorAttribute(n, colorScale));
-    // console.log(nodeColorAttr.map((n) => colorScale.scale(n)))
-    return nodeColorAttr.map((n) => colorScale.scale(n));
+    return tree.nodes.map((n) => colorScale.scale(getTipColorAttribute(n, colorScale)));
   }
   return null;
 };
@@ -95,6 +102,19 @@ const tipOpacityFunction = branchOpacityFunction
  * @param {bool} confidence enabled?
  * @return {array} array of hex's. 1-1 with nodes.
  */
+const MAX_COLOR_CACHE = 4096;
+const defaultBranchColorCache = new Map();
+const brighterColorCache = new Map();
+
+function _defaultBranchColor(col) {
+  let res = defaultBranchColorCache.get(col);
+  if (res !== undefined) return res;
+  res = rgb(interpolateRgb(col, branchInterpolateColour)(branchOpacityConstant)).toString();
+  if (defaultBranchColorCache.size >= MAX_COLOR_CACHE) defaultBranchColorCache.clear();
+  defaultBranchColorCache.set(col, res);
+  return res;
+}
+
 export const calculateStrokeColors = (tree, branch, confidence, colorBy) => {
   if (confidence === true) {
     return tree.nodeColors.map(branch ? _confidenceBranchColor : _confidenceTipColor)
@@ -113,10 +133,6 @@ export const calculateStrokeColors = (tree, branch, confidence, colorBy) => {
     if (!entropy) return col;
     return rgb(interpolateRgb(col, branchInterpolateColour)(tipOpacityFunction(entropy))).toString();
   }
-
-  function _defaultBranchColor(col) {
-    return rgb(interpolateRgb(col, branchInterpolateColour)(branchOpacityConstant)).toString()
-  }
 };
 
 
@@ -132,7 +148,14 @@ export const getEmphasizedColor = (color) => {
 
 const colorK = 0.65;
 const _getBrighterColor = (color) => rgb(color).brighter([colorK]);
-export const getBrighterColor = (color) => _getBrighterColor(color).toString();
+export const getBrighterColor = (color) => {
+  let res = brighterColorCache.get(color);
+  if (res !== undefined) return res;
+  res = _getBrighterColor(color).toString();
+  if (brighterColorCache.size >= MAX_COLOR_CACHE) brighterColorCache.clear();
+  brighterColorCache.set(color, res);
+  return res;
+};
 export const getBrighterColorHex = (color) => _getBrighterColor(color).formatHex();
 export const getDarkerColorHex = (color) => rgb(color).darker([colorK]).formatHex();
 

@@ -117,17 +117,20 @@ function validateUrl(url) {
  */
 export function collectGenotypeStates(nodes) {
   const observedStates = new Set();
-  nodes.forEach((n) => {
-    if (n.branch_attrs && n.branch_attrs.mutations && Object.keys(n.branch_attrs.mutations).length) {
-      Object.entries(n.branch_attrs.mutations).forEach(([gene, mutations]) => {
-        mutations.forEach((m) => {
-          const [from, pos, to] = [m.slice(0, 1), m.slice(1, -1), m.slice(-1)];
-          observedStates.add(`${gene} ${pos}${to}`);
-          observedStates.add(`${gene} ${pos}${from}`); // ancestral state, relative to this node
-        });
-      });
+  for (let i = 0; i < nodes.length; i++) {
+    const branchMuts = nodes[i].branch_attrs?.mutations;
+    if (!branchMuts) continue;
+    for (const gene in branchMuts) {
+      const mutations = branchMuts[gene];
+      for (let j = 0; j < mutations.length; j++) {
+        const m = mutations[j];
+        const len = m.length;
+        const pos = m.slice(1, len - 1);
+        observedStates.add(`${gene} ${pos}${m[len - 1]}`);
+        observedStates.add(`${gene} ${pos}${m[0]}`); // ancestral state, relative to this node
+      }
     }
-  });
+  }
   return observedStates;
 }
 

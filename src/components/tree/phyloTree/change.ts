@@ -1,11 +1,9 @@
 import { Selection } from "d3-selection";
-import { Transition } from "d3-transition";
-import { timerFlush } from "d3-timer";
 import { calcConfidenceWidth } from "./confidence";
 import { applyToChildren, setDisplayOrder, setRippleDisplayOrders } from "./helpers";
 import { timerStart, timerEnd } from "../../../util/perf";
 import { NODE_VISIBLE } from "../../../util/globals";
-import { getBranchVisibility, strokeForBranch } from "./renderers";
+import { getBranchVisibility, strokeForBranch, clearGroupFast } from "./renderers";
 import { shouldDisplayTemporalConfidence } from "../../../reducers/controls";
 import { makeTipLabelFunc } from "./labels";
 import { ChangeParams, PhyloNode, PhyloTreeType, PropsForPhyloNodes, SVGProperty, TreeElement } from "./types";
@@ -43,39 +41,36 @@ const svgSetters = {
     ".tip": {
       r: (d: PhyloNode): number => d.r,
       cx: (d: PhyloNode): number => d.xTip,
-      cy: (d: PhyloNode): number => d.yTip
+      cy: (d: PhyloNode): number => d.yTip,
+      fill: (d: PhyloNode): string => d.fill,
+      stroke: (d: PhyloNode): string => d.tipStroke,
+      visibility: (d: PhyloNode): "visible" | "hidden" => d.visibility === NODE_VISIBLE ? "visible" : "hidden"
     },
     ".branch": {
+      "stroke-width": (d: PhyloNode): number => d["stroke-width"],
+      stroke: (d: PhyloNode): string => strokeForBranch(d), // TODO: revisit if we bring back SVG gradients
+      visibility: getBranchVisibility
     },
     ".vaccineCross": {
       d: (d: PhyloNode): string => d.vaccineCross
     },
     ".conf": {
-      d: (d: PhyloNode): string => d.confLine
+      d: (d: PhyloNode): string => d.confLine,
+      stroke: (d: PhyloNode): string => d.branchStroke,
+      "stroke-width": calcConfidenceWidth
     }
   },
   styles: {
-    ".tip": {
-      fill: (d: PhyloNode): string => d.fill,
-      stroke: (d: PhyloNode): string => d.tipStroke,
-      visibility: (d: PhyloNode): "visible" | "hidden" => d.visibility === NODE_VISIBLE ? "visible" : "hidden"
-    },
-    ".conf": {
-      stroke: (d: PhyloNode): string => d.branchStroke,
-      "stroke-width": calcConfidenceWidth
-    },
-    // only allow stroke to be set on individual branches
     ".branch": {
-      "stroke-width": (d: PhyloNode): string => d["stroke-width"] + "px", // style - as per drawBranches()
-      stroke: (d: PhyloNode): string => strokeForBranch(d), // TODO: revisit if we bring back SVG gradients
-      cursor: (d: PhyloNode): "pointer" | "default" => d.visibility === NODE_VISIBLE ? "pointer" : "default",
-      visibility: getBranchVisibility
+      cursor: (d: PhyloNode): "pointer" | "default" => d.visibility === NODE_VISIBLE ? "pointer" : "default"
     }
   }
 };
 
+const COLOR_ATTRS = new Set<SVGProperty>(["fill", "stroke"]);
 
-type UpdateCall = (selection: Transition<SVGGElement, PhyloNode, SVGSVGElement | null, unknown>) => void;
+
+type UpdateCall = (selection: any) => void;
 
 
 /** createUpdateCall
@@ -95,15 +90,25 @@ function createUpdateCall(
     if (svgSetters.attrs[treeElem]) {
       [...properties].filter((x) => svgSetters.attrs[treeElem][x])
         .forEach((attrName) => {
-          // console.log(`applying attr ${attrName} to ${treeElem}`)
-          selection.attr(attrName, svgSetters.attrs[treeElem][attrName]);
+          const setter = svgSetters.attrs[treeElem][attrName];
+          selection.attr(attrName, setter);
+          /* d3-transition interpolates color attributes as rgb(...), whereas a full
+           * render writes the raw color string (often #hex). Restore the exact color
+           * string on transition end so DOM attributes stay identical across paths. */
+          if (COLOR_ATTRS.has(attrName) && typeof selection.duration === "function") {
+            selection.on(`end.exact-${attrName}`, function (this: Element, d: PhyloNode): void {
+              const val = setter(d);
+              if (val !== undefined && val !== null) {
+                this.setAttribute(attrName, String(val));
+              }
+            });
+          }
         });
     }
     // Second: the properties to update via d3Selection.style call
     if (svgSetters.styles[treeElem]) {
       [...properties].filter((x) => svgSetters.styles[treeElem][x])
         .forEach((styleName) => {
-          // console.log(`applying style ${styleName} to ${treeElem}`)
           selection.style(styleName, svgSetters.styles[treeElem][styleName]);
         });
     }
@@ -117,21 +122,19 @@ const genericSelectAndModify = (
   transitionTime: number,
 ): void => {
   // console.log("general svg update for", treeElem);
-
-  svg.selectAll<SVGGElement, PhyloNode>(treeElem)
-    .filter((d) => d.update)
-    .transition().duration(transitionTime)
-    .call(updateCall);
-  if (!transitionTime) {
-    timerFlush();
+  const sel = svg.selectAll<SVGGElement, PhyloNode>(treeElem)
+    .filter((d) => d.update);
+  if (transitionTime) {
+    sel.transition().duration(transitionTime).call(updateCall);
+  } else {
+    sel.call(updateCall);
   }
-
 };
 
 /* use D3 to select and modify elements, such that a given element is only ever modified _once_
  * @elemsToUpdate {set} - the class names to select, e.g. ".tip" or ".branch"
  * @svgPropsToUpdate {set} - the props (styles & attrs) to update. The respective functions are defined above
- * @transitionTime {INT} - in ms. if 0 then no transition (timerFlush is used)
+ * @transitionTime {INT} - in ms. if 0 then direct DOM updates are used (no d3-transition overhead)
  * @extras {dict} - extra keywords to tell this function to call certain phyloTree update methods. In flux.
  */
 export const modifySVG = function modifySVG(
@@ -143,36 +146,102 @@ export const modifySVG = function modifySVG(
 ): void {
   timerStart("modifySVG");
   let updateCall: UpdateCall;
-  const classesToPotentiallyUpdate: TreeElement[] = [".tip", ".vaccineDottedLine", ".vaccineCross", ".branch"]; /* order is respected */
-  /* treat stem / branch specially, but use these to replace a normal .branch call if that's also to be applied */
-  if (elemsToUpdate.has(".branch.S") || elemsToUpdate.has(".branch.T")) {
-    const applyBranchPropsAlso = elemsToUpdate.has(".branch");
-    if (applyBranchPropsAlso) classesToPotentiallyUpdate.splice(classesToPotentiallyUpdate.indexOf(".branch"), 1);
-    const ST: Array<".S" | ".T"> = [".S", ".T"];
-    ST.forEach((x, STidx) => {
-      if (elemsToUpdate.has(`.branch${x}`)) {
-        if (applyBranchPropsAlso) {
-          updateCall = (selection): void => {
-            createUpdateCall(".branch", svgPropsToUpdate)(selection); /* the "normal" branch changes to apply */
-            selection.attr("d", (d) => d.branch[STidx]); /* change the path (differs between .S and .T) */
-          };
-        } else {
-          updateCall = (selection): void => {
-            selection.attr("d", (d) => d.branch[STidx]);
-          };
+  const updateTips = elemsToUpdate.has(".tip");
+  const updateBranchStyles = elemsToUpdate.has(".branch");
+  const updateBranchSD = elemsToUpdate.has(".branch.S") && svgPropsToUpdate.has("d");
+  const updateBranchTD = elemsToUpdate.has(".branch.T") && svgPropsToUpdate.has("d");
+
+  if (!transitionTime) {
+    /* Zero-duration fast path: update cached SVG DOM refs directly in a single pass
+     * over this.nodes, avoiding full-SVG querySelectorAll, d3-transition interpolation,
+     * getPropertyValue/d3-color parsing, and timerFlush overhead. */
+    const tipR = updateTips && svgPropsToUpdate.has("r");
+    const tipXY = updateTips && (svgPropsToUpdate.has("cx") || svgPropsToUpdate.has("cy"));
+    const tipFill = updateTips && svgPropsToUpdate.has("fill");
+    const tipStroke = updateTips && svgPropsToUpdate.has("stroke");
+    const tipVis = updateTips && svgPropsToUpdate.has("visibility");
+
+    const brWidth = updateBranchStyles && svgPropsToUpdate.has("stroke-width");
+    const brStroke = updateBranchStyles && svgPropsToUpdate.has("stroke");
+    const brCursor = updateBranchStyles && svgPropsToUpdate.has("cursor");
+    const brVis = updateBranchStyles && svgPropsToUpdate.has("visibility");
+    const doBranchS = updateBranchSD || brWidth || brStroke || brCursor || brVis;
+    const doBranchT = updateBranchTD || brWidth || brStroke || brCursor || brVis;
+
+    if (updateTips || doBranchS || doBranchT) {
+      const allNodes = this.nodes;
+      for (let i = 0; i < allNodes.length; i++) {
+        const d = allNodes[i];
+        if (!d.update) continue;
+
+        if (updateTips && d._elTip) {
+          const el = d._elTip;
+          if (tipR) el.setAttribute("r", String(d.r));
+          if (tipXY) {
+            el.setAttribute("cx", String(d.xTip));
+            el.setAttribute("cy", String(d.yTip));
+          }
+          if (tipFill) el.setAttribute("fill", d.fill || "");
+          if (tipStroke) el.setAttribute("stroke", d.tipStroke || "");
+          if (tipVis) el.setAttribute("visibility", d.visibility === NODE_VISIBLE ? "visible" : "hidden");
         }
 
-        genericSelectAndModify(this.svg, `.branch${x}`, updateCall, transitionTime);
+        if (doBranchS && d._elBranchS) {
+          const el = d._elBranchS;
+          if (updateBranchSD) el.setAttribute("d", d.branch[0]);
+          if (brWidth) el.setAttribute("stroke-width", String(d["stroke-width"]));
+          if (brStroke) el.setAttribute("stroke", d.branchStroke || "");
+          if (brVis) el.setAttribute("visibility", getBranchVisibility(d));
+          if (brCursor) el.style.cursor = d.visibility === NODE_VISIBLE ? "" : "default";
+        }
+
+        if (doBranchT && d._elBranchT) {
+          const el = d._elBranchT;
+          if (updateBranchTD) el.setAttribute("d", d.branch[1]);
+          if (brWidth) el.setAttribute("stroke-width", String(d["stroke-width"]));
+          if (brStroke) el.setAttribute("stroke", d.branchStroke || "");
+          if (brVis) el.setAttribute("visibility", getBranchVisibility(d));
+          if (brCursor) el.style.cursor = d.visibility === NODE_VISIBLE ? "pointer" : "default";
+        }
+      }
+    }
+
+    if (this.vaccines) {
+      if (elemsToUpdate.has(".vaccineDottedLine")) {
+        genericSelectAndModify(this.svg, ".vaccineDottedLine", createUpdateCall(".vaccineDottedLine", svgPropsToUpdate), 0);
+      }
+      if (elemsToUpdate.has(".vaccineCross")) {
+        genericSelectAndModify(this.svg, ".vaccineCross", createUpdateCall(".vaccineCross", svgPropsToUpdate), 0);
+      }
+    }
+  } else {
+    const classesToPotentiallyUpdate: TreeElement[] = [".tip", ".vaccineDottedLine", ".vaccineCross", ".branch"]; /* order is respected */
+    /* treat stem / branch specially, but use these to replace a normal .branch call if that's also to be applied */
+    if (updateBranchSD || updateBranchTD) {
+      if (updateBranchStyles) classesToPotentiallyUpdate.splice(classesToPotentiallyUpdate.indexOf(".branch"), 1);
+      const ST: Array<[TreeElement, boolean, number]> = [
+        [".branch.S", updateBranchSD, 0],
+        [".branch.T", updateBranchTD, 1],
+      ];
+      ST.forEach(([branchSel, needsD, STidx]) => {
+        if (needsD || updateBranchStyles) {
+          updateCall = (selection): void => {
+            if (updateBranchStyles) createUpdateCall(".branch", svgPropsToUpdate)(selection);
+            if (needsD) selection.attr("d", (d: PhyloNode) => d.branch[STidx]);
+          };
+          genericSelectAndModify(this.svg, branchSel, updateCall, transitionTime);
+        }
+      });
+    }
+
+    classesToPotentiallyUpdate.forEach((el) => {
+      if ((el === ".vaccineCross" || el === ".vaccineDottedLine") && !this.vaccines) return;
+      if (elemsToUpdate.has(el)) {
+        updateCall = createUpdateCall(el, svgPropsToUpdate);
+        genericSelectAndModify(this.svg, el, updateCall, transitionTime);
       }
     });
   }
-
-  classesToPotentiallyUpdate.forEach((el) => {
-    if (elemsToUpdate.has(el)) {
-      updateCall = createUpdateCall(el, svgPropsToUpdate);
-      genericSelectAndModify(this.svg, el, updateCall, transitionTime);
-    }
-  });
 
   /* special cases not listed in classesToPotentiallyUpdate */
   if (extras.hideTipLabels) {
@@ -241,12 +310,43 @@ export const modifySVGInStages = function modifySVGInStages(
 ): void {
   elemsToUpdate.delete(".tip");
   this.hideGrid();
+
+  /* When transitions are skipped (e.g. large trees with skipTreeAnimation=true, or rapid
+   * clicks), avoid the 100k per-element removeChild/opacity transitions and the 1000ms tip
+   * move animation (whose moved circles were immediately deleted and redrawn anyway). */
+  if (!transitionTimeFadeOut) {
+    const branchLabelKey = extras.newBranchLabellingKey || this.params.branchLabelKey;
+    this.hideTemporalSlice();
+    this.removeMeasurementsColoringCrosshair();
+    this.removeConfidence();
+    this.removeRegression();
+    this.removeBranchLabels();
+    this.removeTipLabels();
+    if ("vaccines" in this.groups) {
+      this.groups.vaccines = clearGroupFast(this.groups.vaccines);
+    }
+    this.setClipMask();
+    this.drawBranches();
+    if (this.params.showGrid) this.addGrid();
+    this.updateTipLabels();
+    this.drawTips();
+    if (this.vaccines) this.drawVaccines();
+    if (this.measurementsColorGrouping) {
+      this.drawMeasurementsColoringCrosshair();
+    }
+    this.showTemporalSlice();
+    if (this.regression) this.drawRegression();
+    if (elemsToUpdate.has(".branchLabel") && branchLabelKey && branchLabelKey !== "none") {
+      this.drawBranchLabels(branchLabelKey);
+    }
+    return;
+  }
+
   let inProgress = 0; /* counter of transitions currently in progress */
 
   const step3 = (): void => {
     this.drawBranches();
     if (this.params.showGrid) this.addGrid();
-    this.svg.selectAll(".tip").remove();
     this.updateTipLabels();
     this.drawTips();
     if (this.vaccines) this.drawVaccines();
@@ -278,7 +378,6 @@ export const modifySVGInStages = function modifySVGInStages(
     .on("end", step2);
   this.hideTemporalSlice();
   this.removeMeasurementsColoringCrosshair();
-  if (!transitionTimeFadeOut) timerFlush();
 };
 
 
@@ -378,13 +477,28 @@ export const change = function change(
     svgPropsToUpdate.add("stroke-width");
     nodePropsToModify["stroke-width"] = branchThickness;
   }
-  if (newDistance || newLayout || updateLayout || zoomIntoClade || svgHasChangedDimensions || changeNodeOrder || changeVisibility || newTipLabelKey) {
+  const geometryChanged = Boolean(
+    newDistance || newLayout || updateLayout || zoomIntoClade ||
+    svgHasChangedDimensions || changeNodeOrder || newTipLabelKey
+  );
+  if (geometryChanged) {
     elemsToUpdate.add(".tip").add(".branch.S").add(".branch.T").add(".branch");
     elemsToUpdate.add(".vaccineCross").add(".vaccineDottedLine").add(".conf");
     elemsToUpdate.add('.branchLabel').add('.tipLabel');
     elemsToUpdate.add(".grid").add(".regression");
     svgPropsToUpdate.add("cx").add("cy").add("d").add("opacity")
       .add("visibility");
+  } else if (changeVisibility || changeBranchThickness) {
+    // Visibility/thickness changes alone do not move node coordinates, scales,
+    // tees, vaccines, or grid — only branch stem offsets (d.branch[0]) can shift
+    // when branch thickness changes.
+    if (changeVisibility) {
+      elemsToUpdate.add(".branch");
+    }
+    if (changeBranchThickness) {
+      elemsToUpdate.add(".branch.S");
+      svgPropsToUpdate.add("d");
+    }
   }
 
 
@@ -410,9 +524,7 @@ export const change = function change(
   /* change the requested properties on the nodes */
   updateNodesWithNewData(this.nodes, nodePropsToModify);
 
-  // recalculate gradients here?
   if (changeColorBy) {
-    this.updateColorBy();
     this.measurementsColorGrouping = newMeasurementsColorGrouping;
   }
   // recalculate existing regression if needed
@@ -433,8 +545,41 @@ export const change = function change(
       zoomIntoClade.n.parent.shell;
     applyToChildren(this.zoomNode, (d: PhyloNode) => {d.inView = true;});
   }
-  if (svgHasChangedDimensions || changeNodeOrder || changeVisibility || newTipLabelKey) {
+  /* A visibility change (date filter / animation tick) does NOT move node
+   * positions (setDisplayOrder/setLayout are gated off for it, and mapToScreen's
+   * domain uses inView, which only zoom changes). So we trust the selective
+   * d.update set that updateNodesWithNewData() just computed from the visibility
+   * and stroke-width deltas, rather than blanket-flagging every node. */
+  if (svgHasChangedDimensions || changeNodeOrder || newTipLabelKey) {
     this.nodes.forEach((d) => {d.update = true;});
+  }
+  /* A branch's stem start-point is offset by its stem-parent's stroke-width
+   * (mapToScreen: xBase - 0.5*(parentStrokeWidth - strokeWidth)). So when
+   * thicknesses change we must also redraw the children of every thickness-changed
+   * branch: their own thickness (hence d.update) may be unchanged, yet their stem
+   * path start has moved. Collect first, then flag, to avoid cascading. */
+  if (changeBranchThickness) {
+    const stemChildren: PhyloNode[] = [];
+    for (let i = 0; i < this.nodes.length; i++) {
+      const d = this.nodes[i];
+      if (d.update && d.n.hasChildren) {
+        const children = d.n.children;
+        for (let j = 0; j < children.length; j++) {
+          stemChildren.push(children[j].shell);
+        }
+      }
+    }
+    /* Also check exploded-tree subtree roots whose stemParent is parentInfo.original */
+    const subtreeRoots = this.nodes[0].n.children;
+    for (let i = 0; i < subtreeRoots.length; i++) {
+      const sub = subtreeRoots[i];
+      if (sub.parentInfo && sub.parentInfo.original && sub.parentInfo.original.shell && sub.parentInfo.original.shell.update) {
+        stemChildren.push(sub.shell);
+      }
+    }
+    for (let i = 0; i < stemChildren.length; i++) {
+      if (stemChildren[i]) stemChildren[i].update = true;
+    }
   }
 
   /** PHYLOTREE METHODS
@@ -462,23 +607,20 @@ export const change = function change(
 
   /** mapToScreen (recomputes scales and maps transforms values into pixel space) */
   if (
-    svgPropsToUpdate.has("stroke-width") ||
-    newDistance ||
-    newLayout ||
-    changeNodeOrder ||
-    updateLayout ||
-    zoomIntoClade ||
-    svgHasChangedDimensions ||
+    geometryChanged ||
     streamDefinitionChange ||
-    changeVisibility ||
-    showConfidences ||
-    newTipLabelKey
+    showConfidences
   ) {
     this.mapToScreen();
-  } else if (this.params.showStreamTrees && (changeColorBy || changeVisibility)) {
-    // mapStreamsToScreen is typically called by mapToScreen however for ∆{colorBy,visibility} we don't want to pay
-    // the price of the entire mapToScreen function but we do need to recompute the pixel-dimensions of the ripples!
-    this.mapStreamsToScreen(); // updates the pixel coordinates
+  } else {
+    if (changeBranchThickness) {
+      this.updateBranchStemsForUpdated();
+    }
+    if (this.params.showStreamTrees && (changeColorBy || changeVisibility)) {
+      // mapStreamsToScreen is typically called by mapToScreen however for ∆{colorBy,visibility} we don't want to pay
+      // the price of the entire mapToScreen function but we do need to recompute the pixel-dimensions of the ripples!
+      this.mapStreamsToScreen(); // updates the pixel coordinates
+    }
   }
 
   if (focusChange) {
@@ -504,7 +646,9 @@ export const change = function change(
      * changes.
      */
     for (const name of ['branchLabels', 'branchTee', 'branchStem', 'tips', 'tipLabels', 'vaccines']) {
-      this.groups?.[name]?.selectAll("*")?.remove();
+      if (this.groups?.[name]) {
+        this.groups[name] = clearGroupFast(this.groups[name]);
+      }
     }
     this.addGrid();
     this.drawBranches();
