@@ -342,9 +342,11 @@ export const modifySVGInStages = function modifySVGInStages(
   elemsToUpdate.delete(".tip");
   this.hideGrid();
 
-  /* In WebGL2 mode, or when transitions are skipped (e.g. large trees with
+  /* In WebGL2 mode, or when transitions are skipped (e.g. large SVG trees with
    * skipTreeAnimation=true, or rapid clicks), avoid the 100k per-element removeChild
-   * transitions and the 1000ms tip move animation. */
+   * transitions and the 1000ms SVG tip-move animation. On hardware WebGL2 with
+   * transitionTimeFadeOut > 0, smoothly morph branch stems and tips while
+   * crossfading branch tees. */
   if (this.useWebGL || !transitionTimeFadeOut) {
     const branchLabelKey = extras.newBranchLabellingKey || this.params.branchLabelKey;
     this.hideTemporalSlice();
@@ -356,13 +358,21 @@ export const modifySVGInStages = function modifySVGInStages(
     if ("vaccines" in this.groups) {
       this.groups.vaccines = clearGroupFast(this.groups.vaccines);
     }
+    const animateLayout = Boolean(this.useWebGL && this.webglRenderer && transitionTimeFadeOut > 0);
+    if (animateLayout && this.webglRenderer) {
+      this.webglRenderer.beginLayoutTransition();
+    }
     this.setClipMask();
     this.drawBranches();
     if (this.params.showGrid) this.addGrid();
     this.updateTipLabels();
     this.drawTips();
     if (this.useWebGL && this.webglRenderer) {
-      this.webglRenderer.render();
+      if (animateLayout) {
+        this.webglRenderer.commitLayoutTransition(Math.min(transitionTimeMoveTips, 750));
+      } else {
+        this.webglRenderer.render();
+      }
     }
     if (this.vaccines) this.drawVaccines();
     if (this.measurementsColorGrouping) {
@@ -473,7 +483,17 @@ export const change = function change(
   /* calculate dt */
   const idealTransitionTime = 500;
   let transitionTime = idealTransitionTime;
-  if ((Date.now() - this.timeLastRenderRequested) < idealTransitionTime * 2 || performanceFlags.get("skipTreeAnimation")===true) {
+  /* Hardware WebGL2 sustains 60 FPS transitions well past SVG's 4,000-tip ceiling;
+   * keep the 4,000-tip snap threshold for SVG fallback and software WebGL2 renderers. */
+  const skipAnimation =
+    this.useWebGL && this.webglRenderer && !this.webglRenderer.isSoftwareRenderer
+      ? (this.nodes[0]?.n.fullTipCount || 0) > 500000
+      : performanceFlags.get("skipTreeAnimation") === true;
+  if (
+    animationInProgress ||
+    (Date.now() - this.timeLastRenderRequested) < idealTransitionTime * 2 ||
+    skipAnimation
+  ) {
     transitionTime = 0;
   }
 
