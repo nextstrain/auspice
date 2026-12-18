@@ -134,6 +134,11 @@ export interface PhyloNode extends SVG {
   rippleDisplayOrders?: [number,number][][]
 
   streamRipples?: Ripple[]
+
+  /** Cached DOM references to avoid full-SVG querySelectorAll on incremental updates / hover */
+  _elTip?: SVGCircleElement
+  _elBranchS?: SVGPathElement
+  _elBranchT?: SVGPathElement
 }
 
 export type Ripple = (
@@ -287,6 +292,8 @@ export interface PhyloTreeType {
     vaccines?: Selection<SVGDefsElement, unknown, null, unknown>
     streams?: Selection<SVGDefsElement, unknown, null, unknown>
     streamsLabels?: Selection<SVGDefsElement, unknown, null, unknown>
+    branchLabels?: Selection<SVGDefsElement, unknown, null, unknown>
+    tipLabels?: Selection<SVGDefsElement, unknown, null, unknown>
   }
   hideGrid: typeof grid.hideGrid
   hideTemporalSlice: typeof grid.hideTemporalSlice
@@ -295,6 +302,7 @@ export interface PhyloTreeType {
   clipId: string
   layout: Layout
   mapToScreen: typeof layouts.mapToScreen
+  updateBranchStemsForUpdated: typeof layouts.updateBranchStemsForUpdated
   mapStreamsToScreen: typeof layouts.mapStreamsToScreen
   margins: {
     bottom: number

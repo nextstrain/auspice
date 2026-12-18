@@ -8,6 +8,8 @@ import { Focus } from "../../../reducers/controls";
 import { Distance, PhyloNode } from "./types";
 import { ScaleContinuousNumeric } from "d3-scale";
 
+const NON_WORD_RE = /\W+/g;
+
 /** get a string to be used as the DOM element ID
  * Note that this cannot have any "special" characters
  */
@@ -15,8 +17,15 @@ export const getDomId = (
   type: string,
   strain: string,
 ): string => {
-  // Replace non-alphanumeric characters with dashes (probably unnecessary)
-  const name = `${type}_${strain}`.replace(/(\W+)/g, '-');
+  // Replace non-alphanumeric characters with dashes.
+  // Because only [A-Za-z0-9_-] remain, CSS.escape() is an identity whenever
+  // the string starts with an ASCII letter or underscore (true for all
+  // standard prefixes: "tip", "branchS", "branchT", "conf").
+  const name = `${type}_${strain}`.replace(NON_WORD_RE, "-");
+  const c = name.charCodeAt(0);
+  if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95) {
+    return name;
+  }
   return CSS.escape(name);
 };
 
@@ -122,7 +131,11 @@ export const setDisplayOrderRecursively = (
     return yCounter;
   }
   /* if here, then all children have displayOrders, but we don't. */
-  node.displayOrder = children.reduce((acc, d) => acc + d.shell.displayOrder, 0) / children.length;
+  let sumDisplayOrder = 0;
+  for (let i = 0; i < children.length; i++) {
+    sumDisplayOrder += children[i].shell.displayOrder;
+  }
+  node.displayOrder = sumDisplayOrder / children.length;
   node.displayOrderRange = [children[0].shell.displayOrder, children[children.length - 1].shell.displayOrder];
   return yCounter;
 };
@@ -390,8 +403,11 @@ export const stemParent = (n: ReduxNode): ReduxNode => {
 export const nodeOrdering = (
   nodes: PhyloNode[],
 ): ((d: PhyloNode) => [number, number]) => {
-  const maxVal = nodes.map((d) => d.displayOrder)
-    .reduce((acc, val) => ((val ?? 0) > acc ? val : acc), 0);
+  let maxVal = 0;
+  for (let i = 0; i < nodes.length; i++) {
+    const val = nodes[i].displayOrder;
+    if (val !== undefined && val > maxVal) maxVal = val;
+  }
   return (d: PhyloNode) => ([
     maxVal - d.displayOrder,
     isSubtreeRoot(d.n) ? undefined : (maxVal - d.n.parent.shell.displayOrder)

@@ -156,24 +156,37 @@ export const scatterplotLayout = function scatterplotLayout(this: PhyloTreeType)
 
 /**
  * Utility function for the unrooted tree layout. See `unrootedLayout` for details.
+ * Passes `tau` and `w` on the stack instead of mutating & `delete`ing properties on
+ * every PhyloNode (which deoptimizes PhyloNode hidden classes into dictionary mode).
  */
 const unrootedPlaceSubtree = (
   node: PhyloNode,
-  totalLeafWeight: number,
+  tau: number,
+  w: number,
+  twoPiOverTotal: number,
+  vaccineSet: Set<PhyloNode> | null,
 ): void => {
   const branchLength = node.depth - node.pDepth;
-  node.x = node.px + branchLength * Math.cos(node.tau + node.w * 0.5);
-  node.y = node.py + branchLength * Math.sin(node.tau + node.w * 0.5);
-  let eta = node.tau; // eta is the cumulative angle for the wedges in the layout
+  const angle = tau + w * 0.5;
+  const cosA = Math.cos(angle);
+  const sinA = Math.sin(angle);
+  node.x = node.px + branchLength * cosA;
+  node.y = node.py + branchLength * sinA;
+  if (vaccineSet && vaccineSet.has(node)) {
+    const bL = node.crossDepth - node.depth;
+    node.xCross = node.px + bL * cosA;
+    node.yCross = node.py + bL * sinA;
+  }
+  let eta = tau; // eta is the cumulative angle for the wedges in the layout
   if (node.n.hasChildren) {
-    for (let i = 0; i < node.n.children.length; i++) {
-      const ch = node.n.children[i].shell;
-      ch.w = 2 * Math.PI * leafWeight(ch.n) / totalLeafWeight;
-      ch.tau = eta;
-      eta += ch.w;
+    const children = node.n.children;
+    for (let i = 0; i < children.length; i++) {
+      const ch = children[i].shell;
+      const chW = twoPiOverTotal * leafWeight(ch.n);
       ch.px = node.x;
       ch.py = node.y;
-      unrootedPlaceSubtree(ch, totalLeafWeight);
+      unrootedPlaceSubtree(ch, eta, chW, twoPiOverTotal, vaccineSet);
+      eta += chW;
     }
   }
 };
@@ -198,37 +211,31 @@ export const unrootedLayout = function unrootedLayout(this: PhyloTreeType): void
   Note 2: Angles will start from `eta` as defined below, and then cover ~2*Pi radians
   */
   const totalLeafWeight = leafWeight(this.nodes[0].n);
+  const twoPiOverTotal = (2.0 * Math.PI) / totalLeafWeight;
   let eta = 1.5 * Math.PI;
   const children = this.nodes[0].n.children; // <Node>
-  this.nodes.forEach((d) => { // this shouldn't be necessary
+  const vaccineSet = this.vaccines ? new Set(this.vaccines) : null;
+  const allNodes = this.nodes;
+  for (let i = 0; i < allNodes.length; i++) {
+    const d = allNodes[i];
     d.x = undefined;
     d.y = undefined;
     d.px = undefined;
     d.py = undefined;
-  });
+  }
+  const rootDepth = this.nodes[0].depth;
   for (let i = 0; i < children.length; i++) {
     const d = children[i].shell; // <PhyloNode>
-    d.w = 2.0 * Math.PI * leafWeight(d.n) / totalLeafWeight; // angle occupied by entire subtree
-    if (d.w>0) { // i.e. subtree has tips which should be drawn
-      const distFromOrigin = d.depth - this.nodes[0].depth;
-      d.px = distFromOrigin * Math.cos(eta + d.w * 0.5);
-      d.py = distFromOrigin * Math.sin(eta + d.w * 0.5);
-      d.tau = eta;
-      unrootedPlaceSubtree(d, totalLeafWeight);
-      eta += d.w;
+    const w = twoPiOverTotal * leafWeight(d.n); // angle occupied by entire subtree
+    if (w > 0) { // i.e. subtree has tips which should be drawn
+      const distFromOrigin = d.depth - rootDepth;
+      const halfAngle = eta + w * 0.5;
+      d.px = distFromOrigin * Math.cos(halfAngle);
+      d.py = distFromOrigin * Math.sin(halfAngle);
+      unrootedPlaceSubtree(d, eta, w, twoPiOverTotal, vaccineSet);
+      eta += w;
     }
   }
-  if (this.vaccines) {
-    this.vaccines.forEach((d) => {
-      const bL = d.crossDepth - d.depth;
-      d.xCross = d.px + bL * Math.cos(d.tau + d.w * 0.5);
-      d.yCross = d.py + bL * Math.sin(d.tau + d.w * 0.5);
-    });
-  }
-  this.nodes.forEach((d) => { // remove properties which otherwise build up over time
-    delete d.tau;
-    delete d.w;
-  });
 };
 
 /**
@@ -237,22 +244,34 @@ export const unrootedLayout = function unrootedLayout(this: PhyloTreeType): void
  * arcs and whether that arc is more than pi or not
  */
 export const radialLayout = function radialLayout(this: PhyloTreeType): void {
-  const maxDisplayOrder = Math.max(...this.nodes.map((d) => d.displayOrder).filter((val) => val));
-  const offset = this.nodes[0].depth;
-  this.nodes.forEach((d) => {
-    const angleCBar1 = 2.0 * 0.95 * Math.PI * d.displayOrderRange[0] / maxDisplayOrder;
-    const angleCBar2 = 2.0 * 0.95 * Math.PI * d.displayOrderRange[1] / maxDisplayOrder;
-    d.angle = 2.0 * 0.95 * Math.PI * d.displayOrder / maxDisplayOrder;
-    d.y = (d.depth - offset) * Math.cos(d.angle);
-    d.x = (d.depth - offset) * Math.sin(d.angle);
-    d.py = d.y * (d.pDepth - offset) / (d.depth - offset + 1e-15);
-    d.px = d.x * (d.pDepth - offset) / (d.depth - offset + 1e-15);
-    d.yCBarStart = (d.depth - offset) * Math.cos(angleCBar1);
-    d.xCBarStart = (d.depth - offset) * Math.sin(angleCBar1);
-    d.yCBarEnd = (d.depth - offset) * Math.cos(angleCBar2);
-    d.xCBarEnd = (d.depth - offset) * Math.sin(angleCBar2);
+  let maxDisplayOrder = 0;
+  const allNodes = this.nodes;
+  for (let i = 0; i < allNodes.length; i++) {
+    const val = allNodes[i].displayOrder;
+    if (val && val > maxDisplayOrder) maxDisplayOrder = val;
+  }
+  const offset = allNodes[0].depth;
+  const angleScale = (2.0 * 0.95 * Math.PI) / maxDisplayOrder;
+  for (let i = 0; i < allNodes.length; i++) {
+    const d = allNodes[i];
+    const angleCBar1 = angleScale * d.displayOrderRange[0];
+    const angleCBar2 = angleScale * d.displayOrderRange[1];
+    const angle = angleScale * d.displayOrder;
+    const relDepth = d.depth - offset;
+    const parentRatio = (d.pDepth - offset) / (relDepth + 1e-15);
+    const y = relDepth * Math.cos(angle);
+    const x = relDepth * Math.sin(angle);
+    d.angle = angle;
+    d.y = y;
+    d.x = x;
+    d.py = y * parentRatio;
+    d.px = x * parentRatio;
+    d.yCBarStart = relDepth * Math.cos(angleCBar1);
+    d.xCBarStart = relDepth * Math.sin(angleCBar1);
+    d.yCBarEnd = relDepth * Math.cos(angleCBar2);
+    d.xCBarEnd = relDepth * Math.sin(angleCBar2);
     d.smallBigArc = Math.abs(angleCBar2 - angleCBar1) > Math.PI * 1.0;
-  });
+  }
   if (this.vaccines) {
     this.vaccines.forEach((d) => {
       if (this.distance === "div") {
@@ -354,7 +373,14 @@ export const setScales = function setScales(this: PhyloTreeType): void {
 */
 export const mapToScreen = function mapToScreen(this: PhyloTreeType): void {
   timerStart("mapToScreen");
-  const inViewTerminalNodes = this.nodes.filter((d) => !d.n.hasChildren).filter((d) => d.inView);
+  const allNodes = this.nodes;
+  const inViewTerminalNodes: PhyloNode[] = [];
+  for (let i = 0; i < allNodes.length; i++) {
+    const d = allNodes[i];
+    if (!d.n.hasChildren && d.inView) {
+      inViewTerminalNodes.push(d);
+    }
+  }
 
   /* set up space (padding) for axes etc, as we don't want the branches & tips to occupy the entire SVG! */
   this.margins = {
@@ -483,92 +509,158 @@ export const mapToScreen = function mapToScreen(this: PhyloTreeType): void {
   this.xScale.domain(xDomain);
   this.yScale.domain(yDomain);
 
-  const hiddenYPosition = this.yScale.range()[1] + 100;
-  const hiddenXPosition = this.xScale.range()[0] - 100;
+  const xScale = this.xScale;
+  const yScale = this.yScale;
+  const xRange = xScale.range();
+  const yRange = yScale.range();
+  const hiddenYPosition = yRange[1] + 100;
+  const hiddenXPosition = xRange[0] - 100;
+
+  // Fast inline linear projection avoids ~400k d3-scale bimap closure invocations per mapToScreen()
+  const xIsLinear = (this.layout !== "scatter" || this.scatterVariables.xContinuous) && xDomain[1] !== xDomain[0];
+  const yIsLinear = (this.layout !== "scatter" || this.scatterVariables.yContinuous) && yDomain[1] !== yDomain[0];
+  const xDom0 = xIsLinear ? xDomain[0] : 0;
+  const xRange0 = xRange[0];
+  const xK = xIsLinear ? (xRange[1] - xRange[0]) / (xDomain[1] - xDomain[0]) : 0;
+  const yDom0 = yIsLinear ? yDomain[0] : 0;
+  const yRange0 = yRange[0];
+  const yK = yIsLinear ? (yRange[1] - yRange[0]) / (yDomain[1] - yDomain[0]) : 0;
 
   // pass all x,y through scales and assign to xTip, xBase
-  this.nodes.forEach((d) => {
-    d.xTip = this.xScale(d.x);
-    d.yTip = this.yScale(d.y);
-    d.xBase = this.xScale(d.px);
-    d.yBase = this.yScale(d.py);
-    d.rot = Math.atan2(d.yTip-d.yBase, d.xTip-d.xBase) * 180/Math.PI;
-  });
+  if (xIsLinear && yIsLinear) {
+    for (let i = 0; i < allNodes.length; i++) {
+      const d = allNodes[i];
+      d.xTip = xRange0 + (d.x - xDom0) * xK;
+      d.yTip = yRange0 + (d.y - yDom0) * yK;
+      d.xBase = xRange0 + (d.px - xDom0) * xK;
+      d.yBase = yRange0 + (d.py - yDom0) * yK;
+    }
+  } else {
+    for (let i = 0; i < allNodes.length; i++) {
+      const d = allNodes[i];
+      d.xTip = xIsLinear ? (xRange0 + (d.x - xDom0) * xK) : xScale(d.x);
+      d.yTip = yIsLinear ? (yRange0 + (d.y - yDom0) * yK) : yScale(d.y);
+      d.xBase = xIsLinear ? (xRange0 + (d.px - xDom0) * xK) : xScale(d.px);
+      d.yBase = yIsLinear ? (yRange0 + (d.py - yDom0) * yK) : yScale(d.py);
+    }
+  }
   // for scatterplots we do an additional iteration as some values may be missing
   // & we want to avoid rendering these
   if (this.layout==="scatter") {
-    if (!this.scatterVariables.yContinuous) jitter("y", this.yScale, this.nodes);
-    if (!this.scatterVariables.xContinuous) jitter("x", this.xScale, this.nodes);
-    this.nodes.forEach((d) => {
+    if (!this.scatterVariables.yContinuous) jitter("y", yScale, allNodes);
+    if (!this.scatterVariables.xContinuous) jitter("x", xScale, allNodes);
+    for (let i = 0; i < allNodes.length; i++) {
+      const d = allNodes[i];
       if (isNaN(d.xTip)) d.xTip = hiddenXPosition;
-      if (isNaN(d.yTip)) d.yTip=hiddenYPosition;
-      if (isNaN(d.xBase)) d.xBase=hiddenXPosition;
-      if (isNaN(d.yBase)) d.yBase=hiddenYPosition;
-    });
+      if (isNaN(d.yTip)) d.yTip = hiddenYPosition;
+      if (isNaN(d.xBase)) d.xBase = hiddenXPosition;
+      if (isNaN(d.yBase)) d.yBase = hiddenYPosition;
+    }
   }
   if (this.vaccines) {
     this.vaccines.forEach((d) => {
       const n = 6; /* half the number of pixels that the cross will take up */
-      const xTipCross = this.xScale(d.xCross); /* x position of the center of the cross */
-      const yTipCross = this.yScale(d.yCross); /* x position of the center of the cross */
+      const xTipCross = xScale(d.xCross); /* x position of the center of the cross */
+      const yTipCross = yScale(d.yCross); /* x position of the center of the cross */
       d.vaccineCross = ` M ${xTipCross-n},${yTipCross-n} L ${xTipCross+n},${yTipCross+n} M ${xTipCross-n},${yTipCross+n} L ${xTipCross+n},${yTipCross-n}`;
     });
   }
 
   // assign the branches as path to each node for the different layouts
   if (this.layout==="unrooted") {
-    this.nodes.forEach((d) => {
-      d.branch = [" M "+d.xBase.toString()+","+d.yBase.toString()+" L "+d.xTip.toString()+","+d.yTip.toString(), ""];
-    });
+    for (let i = 0; i < allNodes.length; i++) {
+      const d = allNodes[i];
+      d.branch = [` M ${d.xBase},${d.yBase} L ${d.xTip},${d.yTip}`, ""];
+    }
   } else if (this.layout==="clock" || this.layout==="scatter") {
     // if nodes are deliberately obscured (as traits may not be set for some nodes), we don't want to render branches joining that node
     if (this.scatterVariables.showBranches) {
-      this.nodes.forEach((d) => {
+      for (let i = 0; i < allNodes.length; i++) {
+        const d = allNodes[i];
         d.branch = d.xBase===hiddenXPosition || d.xTip===hiddenXPosition || d.yBase===hiddenYPosition || d.yTip===hiddenYPosition ?
           ["", ""] :
-          [" M "+d.xBase.toString()+","+d.yBase.toString()+" L "+d.xTip.toString()+","+d.yTip.toString(), ""];
-      });
+          [` M ${d.xBase},${d.yBase} L ${d.xTip},${d.yTip}`, ""];
+      }
     } else {
-      this.nodes.forEach((d) => {d.branch=["", ""];});
+      for (let i = 0; i < allNodes.length; i++) {
+        allNodes[i].branch = ["", ""];
+      }
     }
   } else if (this.layout==="rect") {
-    this.nodes.forEach((d) => { // d is a <PhyloNode>
+    const computeConf = Boolean(this.params.confidence);
+    for (let i = 0; i < allNodes.length; i++) {
+      const d = allNodes[i];
       const stem_offset = 0.5*(stemParent(d.n).shell["stroke-width"] - d["stroke-width"]) || 0.0;
-      const stemRange = [this.yScale(d.displayOrderRange[0]), this.yScale(d.displayOrderRange[1])];
       // Note that a branch cannot be perfectly horizontal and also have a (linear) gradient applied to it
       // So we add a tiny amount of jitter (e.g 1/1000px) to the horizontal line (d.branch[0])
       // see https://stackoverflow.com/questions/13223636/svg-gradient-for-perfectly-horizontal-path
-      d.branch =[
-        ` M ${d.xBase - stem_offset},${d.yBase} L ${d.xTip},${d.yTip+0.01}`,
-        ` M ${d.xTip},${stemRange[0]} L ${d.xTip},${stemRange[1]}`
-      ];
-      if (this.params.confidence) {
-        d.confLine =` M ${this.xScale(d.conf[0])},${d.yBase} L ${this.xScale(d.conf[1])},${d.yTip}`;
-      }
-    });
-  } else if (this.layout==="radial") {
-    const offset = this.nodes[0].depth;
-    const stem_offset_radial = this.nodes.map((d) => {return (0.5*(stemParent(d.n).shell["stroke-width"] - d["stroke-width"]) || 0.0);});
-    this.nodes.forEach((d, i) => {
-      d.branch =[
-        " M "+(d.xBase-stem_offset_radial[i]*Math.sin(d.angle)).toString() +
-        " "+(d.yBase-stem_offset_radial[i]*Math.cos(d.angle)).toString() +
-        " L "+d.xTip.toString()+" "+d.yTip.toString(), ""
-      ];
+      const stemPath = ` M ${d.xBase - stem_offset},${d.yBase} L ${d.xTip},${d.yTip+0.01}`;
+      let teePath = "";
       if (d.n.hasChildren) {
-        d.branch[1] = " M "+this.xScale(d.xCBarStart).toString()+" "+this.yScale(d.yCBarStart).toString()+
-        " A "+(this.xScale(d.depth)-this.xScale(offset)).toString()+" "+
-        (this.yScale(d.depth)-this.yScale(offset)).toString()+
-        " 0 "+(d.smallBigArc?"1 ":"0 ") +" 1 "+
-        " "+this.xScale(d.xCBarEnd).toString()+","+this.yScale(d.yCBarEnd).toString();
+        const y0 = yIsLinear ? (yRange0 + (d.displayOrderRange[0] - yDom0) * yK) : yScale(d.displayOrderRange[0]);
+        const y1 = yIsLinear ? (yRange0 + (d.displayOrderRange[1] - yDom0) * yK) : yScale(d.displayOrderRange[1]);
+        teePath = ` M ${d.xTip},${y0} L ${d.xTip},${y1}`;
       }
-    });
+      d.branch = [stemPath, teePath];
+      if (computeConf) {
+        const cx0 = xIsLinear ? (xRange0 + (d.conf[0] - xDom0) * xK) : xScale(d.conf[0]);
+        const cx1 = xIsLinear ? (xRange0 + (d.conf[1] - xDom0) * xK) : xScale(d.conf[1]);
+        d.confLine = ` M ${cx0},${d.yBase} L ${cx1},${d.yTip}`;
+      }
+    }
+  } else if (this.layout==="radial") {
+    const offset = allNodes[0].depth;
+    const xOffset = xIsLinear ? (xRange0 + (offset - xDom0) * xK) : xScale(offset);
+    const yOffset = yIsLinear ? (yRange0 + (offset - yDom0) * yK) : yScale(offset);
+    for (let i = 0; i < allNodes.length; i++) {
+      const d = allNodes[i];
+      const stemOffset = 0.5*(stemParent(d.n).shell["stroke-width"] - d["stroke-width"]) || 0.0;
+      const stemPath = ` M ${d.xBase - stemOffset * Math.sin(d.angle)} ${d.yBase - stemOffset * Math.cos(d.angle)} L ${d.xTip} ${d.yTip}`;
+      let teePath = "";
+      if (d.n.hasChildren) {
+        const xStart = xIsLinear ? (xRange0 + (d.xCBarStart - xDom0) * xK) : xScale(d.xCBarStart);
+        const yStart = yIsLinear ? (yRange0 + (d.yCBarStart - yDom0) * yK) : yScale(d.yCBarStart);
+        const rx = (xIsLinear ? (xRange0 + (d.depth - xDom0) * xK) : xScale(d.depth)) - xOffset;
+        const ry = (yIsLinear ? (yRange0 + (d.depth - yDom0) * yK) : yScale(d.depth)) - yOffset;
+        const xEnd = xIsLinear ? (xRange0 + (d.xCBarEnd - xDom0) * xK) : xScale(d.xCBarEnd);
+        const yEnd = yIsLinear ? (yRange0 + (d.yCBarEnd - yDom0) * yK) : yScale(d.yCBarEnd);
+        teePath = ` M ${xStart} ${yStart} A ${rx} ${ry} 0 ${d.smallBigArc ? "1 " : "0 "} 1  ${xEnd},${yEnd}`;
+      }
+      d.branch = [stemPath, teePath];
+    }
   }
   /* map any streams to pixel space */
   if (this.params.showStreamTrees) {
     this.mapStreamsToScreen()
   }
   timerEnd("mapToScreen");
+};
+
+/**
+ * Recompute only `d.branch[0]` (stem path) for nodes with `d.update === true`.
+ * Used on pure visibility / branch-thickness changes (e.g. animation ticks, date/trait filters
+ * when focus is off) where scales and node screen coordinates have not changed, so only the
+ * stem_offset term in rect/radial layouts needs updating.
+ */
+export const updateBranchStemsForUpdated = function updateBranchStemsForUpdated(this: PhyloTreeType): void {
+  const layout = this.layout;
+  if (layout !== "rect" && layout !== "radial") return;
+  const allNodes = this.nodes;
+  if (layout === "rect") {
+    for (let i = 0; i < allNodes.length; i++) {
+      const d = allNodes[i];
+      if (!d.update) continue;
+      const stemOffset = 0.5 * (stemParent(d.n).shell["stroke-width"] - d["stroke-width"]) || 0.0;
+      d.branch[0] = ` M ${d.xBase - stemOffset},${d.yBase} L ${d.xTip},${d.yTip + 0.01}`;
+    }
+  } else {
+    for (let i = 0; i < allNodes.length; i++) {
+      const d = allNodes[i];
+      if (!d.update) continue;
+      const stemOffset = 0.5 * (stemParent(d.n).shell["stroke-width"] - d["stroke-width"]) || 0.0;
+      d.branch[0] = ` M ${d.xBase - stemOffset * Math.sin(d.angle)} ${d.yBase - stemOffset * Math.cos(d.angle)} L ${d.xTip} ${d.yTip}`;
+    }
+  }
 };
 
 /**
