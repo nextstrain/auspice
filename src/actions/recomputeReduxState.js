@@ -441,36 +441,45 @@ const modifyControlsStateViaTree = (state, tree, treeToo, metadata, genomeMap) =
    * do this now, unfortunately.)                                           james, 2023
    */
 
-  let coloringsToCheck = [];
-  if (metadata.colorings) {
-    coloringsToCheck = Object.keys(metadata.colorings);
-  }
+  const remainingColorings = metadata.colorings ? Object.keys(metadata.colorings) : [];
   let [aaMuts, nucMuts] = [false, false];
   let num_date_confidence = false; /* flag. Is confidence defined anywhere on the tree? */
   const examineNodes = function examineNodes(nodes) {
-    nodes.forEach((node) => {
-      /* check colorBys */
-      coloringsToCheck.forEach((colorBy) => {
-        if (!state.coloringsPresentOnTreeWithConfidence.has(colorBy)) {
+    for (let i = 0; i < nodes.length; i++) {
+      const node = nodes[i];
+      /* check colorBys — drop each coloring once confidence is found so we don't rescan it */
+      if (remainingColorings.length) {
+        let writeIdx = 0;
+        for (let j = 0; j < remainingColorings.length; j++) {
+          const colorBy = remainingColorings[j];
           if (getTraitFromNode(node, colorBy, {confidence: true})) {
             state.coloringsPresentOnTreeWithConfidence.add(colorBy);
             state.coloringsPresentOnTree.add(colorBy);
-          } else if (getTraitFromNode(node, colorBy)) {
-            state.coloringsPresentOnTree.add(colorBy);
+          } else {
+            if (!state.coloringsPresentOnTree.has(colorBy) && getTraitFromNode(node, colorBy)) {
+              state.coloringsPresentOnTree.add(colorBy);
+            }
+            remainingColorings[writeIdx++] = colorBy;
           }
         }
-      });
+        remainingColorings.length = writeIdx;
+      }
       /* check mutations */
-      if (node.branch_attrs && node.branch_attrs.mutations) {
-        const keys = Object.keys(node.branch_attrs.mutations);
-        if (keys.length > 1 || (keys.length === 1 && keys[0]!=="nuc")) aaMuts = true;
-        if (keys.includes("nuc")) nucMuts = true;
+      if ((!aaMuts || !nucMuts) && node.branch_attrs && node.branch_attrs.mutations) {
+        for (const key in node.branch_attrs.mutations) {
+          if (key === "nuc") nucMuts = true;
+          else aaMuts = true;
+          if (aaMuts && nucMuts) break;
+        }
       }
       /* check num_date confidence */
       if (!num_date_confidence && getTraitFromNode(node, "num_date", {confidence: true})) {
         num_date_confidence = true;
       }
-    });
+      if (!remainingColorings.length && aaMuts && nucMuts && num_date_confidence) {
+        break;
+      }
+    }
   };
   examineNodes(tree.nodes);
   if (treeToo) examineNodes(treeToo.nodes);
@@ -775,7 +784,15 @@ const checkAndCorrectErrorsInState = (state, metadata, genomeMap, query, tree, v
   return state;
 };
 
-const modifyTreeStateVisAndBranchThickness = (oldState, displayDefaults, query, controlsState, dispatch) => {
+const arraysEqual = (a, b) => {
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+};
+
+const modifyTreeStateVisAndBranchThickness = (oldState, displayDefaults, query, controlsState, dispatch, isIncremental = false) => {
   /* calculate the index of the (in-view) root note, which depends on any selected zoom */
   let newIdxRoot = oldState.idxOfInViewRootNode;
   if (query.label) {
@@ -808,6 +825,20 @@ const modifyTreeStateVisAndBranchThickness = (oldState, displayDefaults, query, 
     controlsState,
     {dateMinNumeric: controlsState.dateMinNumeric, dateMaxNumeric: controlsState.dateMaxNumeric}
   );
+
+  /* On incremental URL/narrative transitions (e.g. changing colorBy, layout, or distance),
+   * avoid bumping visibilityVersion / branchThicknessVersion when the arrays are identical.
+   * Otherwise tree, map, and entropy all run expensive visibility-change updates unnecessarily. */
+  if (isIncremental) {
+    if (arraysEqual(oldState.visibility, visAndThicknessData.visibility)) {
+      visAndThicknessData.visibility = oldState.visibility;
+      visAndThicknessData.visibilityVersion = oldState.visibilityVersion;
+    }
+    if (arraysEqual(oldState.branchThickness, visAndThicknessData.branchThickness)) {
+      visAndThicknessData.branchThickness = oldState.branchThickness;
+      visAndThicknessData.branchThicknessVersion = oldState.branchThicknessVersion;
+    }
+  }
 
   const newState = Object.assign({}, oldState, visAndThicknessData);
   newState.idxOfInViewRootNode = newIdxRoot;
@@ -1007,8 +1038,10 @@ export const createStateFromQueryOrJSONs = ({
 
   const viewingNarrative = (narrativeBlocks || (oldState && oldState.narrative.display));
 
-  const stateCountAttrs = gatherTraitNames(tree.nodes, metadata.colorings);
-  tree.totalStateCounts = countTraitsAcrossTree(tree.nodes, stateCountAttrs, false, true);
+  if (json) {
+    const stateCountAttrs = gatherTraitNames(tree.nodes, metadata.colorings);
+    tree.totalStateCounts = countTraitsAcrossTree(tree.nodes, stateCountAttrs, false, true);
+  }
 
   controls = checkAndCorrectErrorsInState(controls, metadata, entropy.genomeMap, query, tree, viewingNarrative); /* must run last */
 
@@ -1029,7 +1062,7 @@ export const createStateFromQueryOrJSONs = ({
 
 
   /* if query.label is undefined then we intend to zoom to the root */
-  tree = modifyTreeStateVisAndBranchThickness(tree, metadata.displayDefaults, query, controls, dispatch);
+  tree = modifyTreeStateVisAndBranchThickness(tree, metadata.displayDefaults, query, controls, dispatch, !json);
 
 
   /** ------------------- STREAMTREE SETUP -------------------
@@ -1091,36 +1124,69 @@ export const createStateFromQueryOrJSONs = ({
         entropy.selectedPositions = gt?.positions || []
       }
     }
-    const [entropyBars, entropyMaxYVal] = calcEntropyInView(tree.nodes, tree.visibility, entropy.selectedCds, entropy.showCounts);
-    entropy.bars = entropyBars;
-    entropy.maxYVal = entropyMaxYVal;
+    /* Reuse cached entropy bars on incremental URL/narrative navigation when
+     * tree visibility, selected CDS, and showCounts are unchanged — avoids both
+     * recomputing entropy and redrawing tens of thousands of entropy SVG bars. */
+    const canReuseEntropyBars = Boolean(
+      !json &&
+      oldState &&
+      oldState.entropy &&
+      oldState.entropy.loaded &&
+      oldState.entropy.bars &&
+      oldState.entropy.selectedCds === entropy.selectedCds &&
+      oldState.entropy.showCounts === entropy.showCounts &&
+      oldState.tree &&
+      oldState.tree.visibility === tree.visibility
+    );
+    if (canReuseEntropyBars) {
+      entropy.bars = oldState.entropy.bars;
+      entropy.maxYVal = oldState.entropy.maxYVal;
+    } else {
+      const [entropyBars, entropyMaxYVal] = calcEntropyInView(tree.nodes, tree.visibility, entropy.selectedCds, entropy.showCounts);
+      entropy.bars = entropyBars;
+      entropy.maxYVal = entropyMaxYVal;
+    }
     entropy.onScreen = true;
   }
 
   /* update frequencies if they exist (not done for new JSONs) */
   if (frequencies && frequencies.loaded) {
-    frequencies.version++;
-
-    const allowNormalization = checkIfNormalizableFromRawData(
-      frequencies.data,
-      frequencies.pivots,
-      tree.nodes,
-      tree.visibility
+    const canReuseFrequencies = Boolean(
+      !json &&
+      oldState &&
+      oldState.frequencies &&
+      oldState.frequencies.loaded &&
+      oldState.frequencies.matrix &&
+      oldState.tree &&
+      oldState.tree.visibility === tree.visibility &&
+      controls.colorBy === oldState.controls.colorBy &&
+      controls.normalizeFrequencies === oldState.controls.normalizeFrequencies &&
+      !newMeasurementsColoringData
     );
+    if (!canReuseFrequencies) {
+      frequencies.version++;
 
-    if (!allowNormalization) {
-      controls.normalizeFrequencies = false;
+      const allowNormalization = checkIfNormalizableFromRawData(
+        frequencies.data,
+        frequencies.pivots,
+        tree.nodes,
+        tree.visibility
+      );
+
+      if (!allowNormalization) {
+        controls.normalizeFrequencies = false;
+      }
+
+      frequencies.matrix = computeMatrixFromRawData(
+        frequencies.data,
+        frequencies.pivots,
+        tree.nodes,
+        tree.visibility,
+        controls.colorScale,
+        controls.colorBy,
+        controls.normalizeFrequencies
+      );
     }
-
-    frequencies.matrix = computeMatrixFromRawData(
-      frequencies.data,
-      frequencies.pivots,
-      tree.nodes,
-      tree.visibility,
-      controls.colorScale,
-      controls.colorBy,
-      controls.normalizeFrequencies
-    );
   }
 
   /* if narratives then switch the query back to ?n=<SLIDE> for display */
