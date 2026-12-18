@@ -13,11 +13,15 @@ import { getEmphasizedColor } from "../../../util/colorHelpers";
 
 export const onTipHover = function onTipHover(this: TreeComponent, d: PhyloNode): void {
   if (d.visibility !== NODE_VISIBLE) return;
-  const phylotree = d.that.params.orientation[0] === 1 ?
-    this.state.tree :
-    this.state.treeToo;
-  phylotree.svg.select("#"+getDomId("tip", d.n.name))
-    .attr("r", (e) => e["r"] + 4);
+  if (d._elTip) {
+    d._elTip.setAttribute("r", String(d.r + 4));
+  } else {
+    const phylotree = d.that.params.orientation[0] === 1 ?
+      this.state.tree :
+      this.state.treeToo;
+    phylotree.svg.select("#"+getDomId("tip", d.n.name))
+      .attr("r", (e) => e["r"] + 4);
+  }
   this.setState({
     hoveredNode: {node: d, isBranch: false}
   });
@@ -114,12 +118,16 @@ export const onBranchLeave = function onBranchLeave(this: TreeComponent, d: Phyl
 };
 
 export const onTipLeave = function onTipLeave(this: TreeComponent, d: PhyloNode): void {
-  const phylotree = d.that.params.orientation[0] === 1 ?
-    this.state.tree :
-    this.state.treeToo;
   if (this.state.hoveredNode) {
-    phylotree.svg.select("#"+getDomId("tip", d.n.name))
-      .attr("r", (dd) => dd["r"]);
+    if (d._elTip) {
+      d._elTip.setAttribute("r", String(d.r));
+    } else {
+      const phylotree = d.that.params.orientation[0] === 1 ?
+        this.state.tree :
+        this.state.treeToo;
+      phylotree.svg.select("#"+getDomId("tip", d.n.name))
+        .attr("r", (dd) => dd["r"]);
+    }
   }
   this.setState({hoveredNode: null});
 };
