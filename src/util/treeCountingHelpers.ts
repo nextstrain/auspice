@@ -20,25 +20,28 @@ export const countTraitsAcrossTree = (
   terminalOnly: boolean,
 ): TraitCounts => {
   const counts: TraitCounts = {};
-  traits.forEach((trait) => {counts[trait] = new Map();});
-
-  nodes.forEach((node) => {
-    traits.forEach((trait) => {                         // traits are "country" or "author" etc
-
-      if (terminalOnly && node.hasChildren) {
-        return;
-      }
-
-      if (visibility && visibility[node.arrayIdx] !== NODE_VISIBLE) {
-        return;
-      }
-
-      const value = getTraitFromNode(node, trait);      // value is "USA", "black" etc
-      if (value===undefined) return;                    // check for invalid values
-      const currentValueCount = counts[trait].get(value) || 0;
-      counts[trait].set(value, currentValueCount+1);
-    });
+  const traitMaps: Map<unknown, number>[] = traits.map((trait) => {
+    const m = new Map();
+    counts[trait] = m;
+    return m;
   });
+  const nTraits = traits.length;
+
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i];
+    if (terminalOnly && node.hasChildren) {
+      continue;
+    }
+    if (visibility && visibility[node.arrayIdx] !== NODE_VISIBLE) {
+      continue;
+    }
+    for (let t = 0; t < nTraits; t++) {
+      const value = getTraitFromNode(node, traits[t]);      // value is "USA", "black" etc
+      if (value === undefined) continue;                    // check for invalid values
+      const map = traitMaps[t];
+      map.set(value, (map.get(value) || 0) + 1);
+    }
+  }
   return counts;
 };
 
