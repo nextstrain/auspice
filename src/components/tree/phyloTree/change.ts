@@ -349,16 +349,28 @@ export const modifySVGInStages = function modifySVGInStages(
    * crossfading branch tees. */
   if (this.useWebGL || !transitionTimeFadeOut) {
     const branchLabelKey = extras.newBranchLabellingKey || this.params.branchLabelKey;
+    const animateLayout = Boolean(this.useWebGL && this.webglRenderer && transitionTimeFadeOut > 0);
+    const morphDuration = Math.min(transitionTimeMoveTips, 750);
+    const keepAndMorphBranchLabels = Boolean(
+      animateLayout &&
+      !extras.newBranchLabellingKey &&
+      branchLabelKey &&
+      branchLabelKey !== "none" &&
+      this.groups.branchLabels &&
+      elemsToUpdate.has(".branchLabel"),
+    );
+
     this.hideTemporalSlice();
     this.removeMeasurementsColoringCrosshair();
     this.removeConfidence();
     this.removeRegression();
-    this.removeBranchLabels();
+    if (!keepAndMorphBranchLabels) {
+      this.removeBranchLabels();
+    }
     this.removeTipLabels();
     if ("vaccines" in this.groups) {
       this.groups.vaccines = clearGroupFast(this.groups.vaccines);
     }
-    const animateLayout = Boolean(this.useWebGL && this.webglRenderer && transitionTimeFadeOut > 0);
     if (animateLayout && this.webglRenderer) {
       this.webglRenderer.beginLayoutTransition();
     }
@@ -369,7 +381,7 @@ export const modifySVGInStages = function modifySVGInStages(
     this.drawTips();
     if (this.useWebGL && this.webglRenderer) {
       if (animateLayout) {
-        this.webglRenderer.commitLayoutTransition(Math.min(transitionTimeMoveTips, 750));
+        this.webglRenderer.commitLayoutTransition(morphDuration);
       } else {
         this.webglRenderer.render();
       }
@@ -380,7 +392,9 @@ export const modifySVGInStages = function modifySVGInStages(
     }
     this.showTemporalSlice();
     if (this.regression) this.drawRegression();
-    if (elemsToUpdate.has(".branchLabel") && branchLabelKey && branchLabelKey !== "none") {
+    if (keepAndMorphBranchLabels) {
+      this.updateBranchLabels(morphDuration);
+    } else if (elemsToUpdate.has(".branchLabel") && branchLabelKey && branchLabelKey !== "none") {
       this.drawBranchLabels(branchLabelKey);
     }
     return;
