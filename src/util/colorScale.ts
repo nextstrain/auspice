@@ -1,5 +1,5 @@
 import { scaleLinear, scaleOrdinal } from "d3-scale";
-import { min, max, range as d3Range } from "d3-array";
+import { range as d3Range } from "d3-array";
 import { rgb } from "d3-color";
 import { interpolateHcl } from "d3-interpolate";
 import { genericDomain, colors, genotypeColors, isValueValid, NODE_VISIBLE } from "./globals";
@@ -373,12 +373,21 @@ function getMinMaxFromTree(
   nodesToo: ReduxNode[],
   attr: string,
 ): [number, number] {
-  const arr = nodesToo ? nodes.concat(nodesToo) : nodes.slice();
-  const vals: number[] = arr.map((n) => getTraitFromNode(n, attr))
-    .filter((n) => n !== undefined)
-    .filter((item, i, ar) => ar.indexOf(item) === i)
-    .map((v) => +v); // coerce throw new Error(to numeric
-  return [min(vals), max(vals)];
+  let minVal = Infinity;
+  let maxVal = -Infinity;
+  const scan = (arr: ReduxNode[]): void => {
+    for (let i = 0; i < arr.length; i++) {
+      const raw = getTraitFromNode(arr[i], attr);
+      if (raw !== undefined) {
+        const v = +raw;
+        if (v < minVal) minVal = v;
+        if (v > maxVal) maxVal = v;
+      }
+    }
+  };
+  scan(nodes);
+  if (nodesToo) scan(nodesToo);
+  return minVal === Infinity ? [undefined, undefined] : [minVal, maxVal];
 }
 
 /**
@@ -466,19 +475,23 @@ export function createVisibleLegendValues({
     // filter according to scaleType, e.g. continuous is different to categorical which is different to boolean
     // filtering will involve looping over reduxState.tree.nodes and comparing with reduxState.tree.visibility
     if (scaleType === "ordinal" || scaleType === "categorical") {
-      let legendValuesObserved: LegendValues = treeNodes
-        .filter((n, i) => (!n.hasChildren && visibility[i]===NODE_VISIBLE))
-        .map((n) => genotype ? n.currentGt : getTraitFromNode(n, colorBy));
+      const legendValuesObservedSet = new Set();
+      for (let i = 0; i < treeNodes.length; i++) {
+        const n = treeNodes[i];
+        if (!n.hasChildren && visibility[i] === NODE_VISIBLE) {
+          legendValuesObservedSet.add(genotype ? n.currentGt : getTraitFromNode(n, colorBy));
+        }
+      }
       // if the 2nd tree is enabled, compute visible legend values and merge the values.
       if (treeTooNodes && visibilityToo) {
-        const legendValuesObservedToo: LegendValues = treeTooNodes
-          .filter((n, i) => (!n.hasChildren && visibilityToo[i]===NODE_VISIBLE))
-          .map((n) => genotype ? n.currentGt : getTraitFromNode(n, colorBy));
-        legendValuesObserved = [...legendValuesObserved, ...legendValuesObservedToo];
+        for (let i = 0; i < treeTooNodes.length; i++) {
+          const n = treeTooNodes[i];
+          if (!n.hasChildren && visibilityToo[i] === NODE_VISIBLE) {
+            legendValuesObservedSet.add(genotype ? n.currentGt : getTraitFromNode(n, colorBy));
+          }
+        }
       }
-      const legendValuesObservedSet = new Set(legendValuesObserved);
-      const visibleLegendValues = legendValues.filter((v) => legendValuesObservedSet.has(v));
-      return visibleLegendValues;
+      return legendValues.filter((v) => legendValuesObservedSet.has(v));
     }
   }
   return legendValues.slice();
@@ -494,7 +507,8 @@ function createDiscreteScale(domain: string[], type: ScaleType): ColorScale["sca
       colors[colors.length - 1].slice();
   }
   const scale = scaleOrdinal<string>().domain(domain).range(colorList);
-  return (val) => ((val === undefined || domain.indexOf(val) === -1)) ? unknownColor : scale(val);
+  const domainSet = new Set(domain);
+  return (val) => ((val === undefined || !domainSet.has(val))) ? unknownColor : scale(val);
 }
 
 function booleanColorScale(val: unknown): string {

@@ -166,7 +166,7 @@ export function processStreams(
     let streamNodeCountsVisible: number;
 
     if (!Object.hasOwn(startNode, "streamMaxHeight") || !skipPivots) {
-      ({dimensions, streamNodeCountsTotal, streamNodeCountsVisible} = computeStreamDimensions(nodesThisStream, startNode.streamPivots, metric, startNode.streamCategories, true, streams[sigma]));
+      ({dimensions, streamNodeCountsTotal, streamNodeCountsVisible} = computeStreamDimensions(nodes, stream.members.length, startNode.streamPivots, metric, startNode.streamCategories, true, streams[sigma]));
       startNode.streamMaxHeight = dimensions.length ? computeStreamMaxHeight(dimensions) : 0;
       /**
        * NOTE: the heights of these (i.e. in KDE weight space) can be huge if we have finely spaced pivots such that the PDFs are evaluated a large number
@@ -184,7 +184,7 @@ export function processStreams(
      * Compute the dimensions of the stream, taking into account visibility
      */
     if (!everythingIsVisibleAnyway) {
-      ({dimensions, streamNodeCountsTotal, streamNodeCountsVisible} = computeStreamDimensions(nodesThisStream, startNode.streamPivots, metric, startNode.streamCategories, visibility, streams[sigma]));
+      ({dimensions, streamNodeCountsTotal, streamNodeCountsVisible} = computeStreamDimensions(nodes, stream.members.length, startNode.streamPivots, metric, startNode.streamCategories, visibility, streams[sigma]));
     }
 
     startNode.streamDimensions = dimensions;
@@ -263,29 +263,35 @@ function observedCategories(nodes: ReduxNode[], colorScale: any): ReduxNode['str
  *
  * See stream-trees.md for more explanation
  */
-function computeStreamDimensions(nodes: ReduxNode[], pivots: number[], metric, categories: ReduxNode['streamCategories'], visibility: true|Visibility[], sigma:number):
+function computeStreamDimensions(allNodes: ReduxNode[], nStreamNodes: number, pivots: number[], metric, categories: ReduxNode['streamCategories'], visibility: true|Visibility[], sigma:number):
   {dimensions: StreamDimensions, streamNodeCountsTotal: number, streamNodeCountsVisible: number} {
   let [streamNodeCountsTotal, streamNodeCountsVisible] = [0,0];
 
   // per-stream weight (to increase weights of small streams)
-  const w = Math.exp(-(nodes.length-4)/4)+1;
+  const w = Math.exp(-(nStreamNodes-4)/4)+1;
+  const nPivots = pivots.length;
+  const p0 = nPivots > 0 ? pivots[0] : 0;
+  const dx = nPivots > 1 ? pivots[1] - p0 : 0;
+  const cutoff = 6 * sigma;
 
   const dimensions = categories.map((categoryInfo) => {
-    const mass = pivots.map(() => 0);
-    
-    const categoryNodes = nodes.filter((node) => categoryInfo.nodes.includes(node.arrayIdx))
-    streamNodeCountsTotal += categoryNodes.length;
-    const visibleCategoryNodes = categoryNodes.filter((node) => visibility===true || visibility[node.arrayIdx]===NODE_VISIBLE);
-    streamNodeCountsVisible += visibleCategoryNodes.length;
+    const mass = new Array(nPivots).fill(0);
+    const catIdxs = categoryInfo.nodes;
+    streamNodeCountsTotal += catIdxs.length;
 
-    for (const node of visibleCategoryNodes) {
+    for (let k = 0; k < catIdxs.length; k++) {
+      const nodeIdx = catIdxs[k];
+      if (visibility !== true && visibility[nodeIdx] !== NODE_VISIBLE) continue;
+      streamNodeCountsVisible++;
+      const node = allNodes[nodeIdx];
       const mu = metric==='div' ? getDivFromNode(node) : getTraitFromNode(node, 'num_date');
       const kde = pdf.factory(mu, sigma);
-      // We know that once \mu is 3*\sigma away from the pivot we don't really add any weight so could leverage this to
-      // speed things up (we do this already for the pivots in this stream, but could also do it for the individual nodes)
-      pivots.forEach((pivot, idx) => {
-        mass[idx]+= w * kde(pivot);
-      })
+      /* Pivots are uniformly spaced; beyond ±6σ the Gaussian PDF is <1e-8/σ (sub-pixel negligible). */
+      const startIdx = dx > 0 ? Math.max(0, Math.floor((mu - cutoff - p0) / dx)) : 0;
+      const endIdx = dx > 0 ? Math.min(nPivots - 1, Math.ceil((mu + cutoff - p0) / dx)) : nPivots - 1;
+      for (let idx = startIdx; idx <= endIdx; idx++) {
+        mass[idx] += w * kde(pivots[idx]);
+      }
     }
     return mass;
   })
