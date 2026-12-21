@@ -103,7 +103,41 @@ test("Visibility mask + counts", () => {
   const [counts, max] = calcEntropyInView(nodes, visibility, nucleotide_gene, true);
   expect(max).toBe(3);
   expect(counts).toStrictEqual([{x:5,y:3}, {x:10,y:1}, {x:15,y:1}]);
-})
+});
+
+test("Hidden branches excluded from counts but preserved in entropy", () => {
+  const {nodes, visibility, genomeMap} = tree1();
+
+  nodes.forEach((n) => {
+    if (n.name==='internalNodeZ') {
+      n.node_attrs = {...n.node_attrs, hidden: "always"};
+    }
+  });
+
+  // Mutations on `internalNodeZ` (A5C, A15T, CDS1:A1B) are skipped in event counts,
+  // while mutations on descendant `tipZ` (A5G, CDS2:L4S) are still counted.
+  let [counts, max] = calcEntropyInView(nodes, visibility, nucleotide_gene, true);
+  expect(max).toBe(3);
+  expect(counts).toStrictEqual([{x:5,y:3}, {x:10,y:1}]);
+
+  [counts, max] = calcEntropyInView(nodes, visibility, getCdsByName(genomeMap, 'CDS1'), true);
+  expect(max).toBe(0);
+  expect(counts).toStrictEqual([]);
+
+  // Shannon entropy still traverses hidden branches so tip states remain accurate.
+  [counts, max] = calcEntropyInView(nodes, visibility, nucleotide_gene, false);
+  let result = [
+    {x:5,  y:entropy(1,2)},     // T,G,G
+    {x:10, y:entropy(1,2)},     // T,A,A
+    {x:15, y:entropy(1,2)}];    // A,A,T
+  expect(max).toBe(getMax(result));
+  expect(noFill(counts)).toStrictEqual(stringifyY(result));
+
+  [counts, max] = calcEntropyInView(nodes, visibility, getCdsByName(genomeMap, 'CDS1'), false);
+  result = [{codon:1, y:entropy(1,2)}];       // A,A,B
+  expect(max).toBe(getMax(result));
+  expect(noFill(counts)).toStrictEqual(stringifyY(result));
+});
 
 test("Basic entropy calculations", () => {
   const {nodes, visibility, genomeMap} = tree1();

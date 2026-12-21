@@ -24,7 +24,7 @@ const calcMutationCounts = (nodes, visibility, selectedCds) => {
   const cdsName = isAA ? selectedCds.name : nucleotide_gene;
 
   nodes.forEach((n) => {
-    if (visibility[n.arrayIdx] !== NODE_VISIBLE) {return;}
+    if (visibility[n.arrayIdx] !== NODE_VISIBLE || n.node_attrs?.hidden === "always") {return;}
     const mutations = getNodeMutations(n);
     mutations?.[cdsName]?.forEach((m) => {
       const {from, to, pos} = parseMutation(m);
