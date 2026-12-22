@@ -67,10 +67,17 @@ class Map extends React.Component {
   static propTypes = {
     treeVersion: PropTypes.number.isRequired,
     treeLoaded: PropTypes.bool.isRequired,
-    colorScaleVersion: PropTypes.number.isRequired
+    colorScaleVersion: PropTypes.number.isRequired,
+    mapContainerId: PropTypes.string /* optional; defaults to "map" (see constructor) */
   }
   constructor(props) {
     super(props);
+    /* The DOM id of the Leaflet container. Leaflet (and the d3 overlay, the
+     * HoverPanel and the download-SVG helper) look this element up globally by
+     * id, so it must be unique when more than one map exists on the page (e.g.
+     * several embedded `render()` instances). The full app mounts a single map
+     * and relies on the literal "map" id, so that remains the default. */
+    this.mapContainerId = props.mapContainerId || "map";
     this.state = {
       map: null,
       d3DOMNode: null,
@@ -182,7 +189,7 @@ class Map extends React.Component {
   }
   maybeCreateLeafletMap() {
     /* first time map, this sets up leaflet */
-    if (this.props.metadata.loaded && !this.state.map && document.getElementById("map")) {
+    if (this.props.metadata.loaded && !this.state.map && document.getElementById(this.mapContainerId)) {
       this.createMap();
     }
   }
@@ -202,7 +209,7 @@ class Map extends React.Component {
       this.state.responsive &&
       !this.state.d3DOMNode
     ) {
-      const d3DOMNode = select("#map svg").attr("id", "d3DemesTransmissions");
+      const d3DOMNode = select(`#${this.mapContainerId} svg`).attr("id", "d3DemesTransmissions");
       this.setState({d3DOMNode});
     }
   }
@@ -330,7 +337,7 @@ class Map extends React.Component {
         and the map is ready before the data (??). It's imperative that this method runs
         so if the data's not ready yet we try to rerun it after a short time.
         This could be improved */
-        window.setTimeout(() => this.respondToLeafletEvent(leafletEvent), 50);
+        this.leaflet_event_timeout = window.setTimeout(() => this.respondToLeafletEvent(leafletEvent), 50);
         return;
       }
 
@@ -521,7 +528,7 @@ class Map extends React.Component {
      * Note also that leaflet zoom levels (256px frame) may be off-by-one compared to the
      * tile providers zoom levels (512px frame).
      */
-    const map = L.map('map', {
+    const map = L.map(this.mapContainerId, {
       center: center,
       zoom: zoom,
       gestureHandling: true,
@@ -606,14 +613,14 @@ class Map extends React.Component {
         <div style={{position: "relative"}}>
           <div
             onClick={() => {this.setState({userHasInteractedWithMap: true});}}
-            id="map"
+            id={this.mapContainerId}
             style={{
               height: this.state.responsive.height,
               width: this.state.responsive.width
             }}
           />
           {this.state.hoverData &&
-            <HoverPanel mouseX={this.state.hoverData.mouseX} mouseY={this.state.hoverData.mouseY} containerId="map">
+            <HoverPanel mouseX={this.state.hoverData.mouseX} mouseY={this.state.hoverData.mouseY} containerId={this.mapContainerId}>
               <div style={infoPanelStyles.tooltipHeading}>
                 {this.state.hoverData.demeName}
               </div>
@@ -731,8 +738,20 @@ class Map extends React.Component {
     );
   }
   componentWillUnmount() {
+    /* Cancel pending work which would otherwise run against a removed map */
+    window.clearTimeout(this.map_timeout);
+    window.clearTimeout(this.bounds_timeout);
+    window.clearTimeout(this.leaflet_event_timeout);
+    if (!this.state.map) return; // e.g. unmounted before the map was created
+    /* Detach our handlers first: `remove()` stops any pan animation, which can
+    fire "moveend" while the map is being torn down. */
     this.state.map.off("moveend");
     this.state.map.off("resize");
+    /* `remove()` destroys the Leaflet map: its layers (including the MapLibre
+    basemap), its handlers, and the listeners it adds to `window` and
+    `document` (e.g. for resizing). Without this they outlive the component,
+    which matters when Auspice is embedded in a page which outlives it. */
+    this.state.map.remove();
   }
 }
 

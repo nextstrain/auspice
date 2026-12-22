@@ -1,17 +1,3 @@
-
-/* Variables - keep in sync with globalStyles.js*/
-:root {
-  --darkGrey: #333;
-  --medGrey: #888;
-  --lightGrey: #CCC;
-  --brandColor: #5097BA;
-}
-
-/* stop horizontal scroll bar appearing*/
-body {
-  overflow-x: hidden;
-}
-
 /* The width and height properties include
 the content, the padding and border, but not the margin.
 */
@@ -107,12 +93,6 @@ the content, the padding and border, but not the margin.
 }
 
 .static .highlight {
-  background-color: white;
-  color: var(--medGrey);
-  font-size: 94%; /* same as <a>*/
-}
-
-strong {
   background-color: white;
   color: var(--medGrey);
   font-size: 94%; /* same as <a>*/

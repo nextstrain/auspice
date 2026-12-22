@@ -3,3 +3,5 @@ docs/*
 node_modules/*
 cli-build/*
 webpack.config.cjs
+examples/*
+embed-dist/*

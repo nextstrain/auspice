@@ -1,7 +1,11 @@
 # Changelog
 
-## version 3.2.1 - 2026/12/22
+* **Embeddable-Auspice** You may now generate a pair of stand-alone files: `auspice.js` (pure ESM) and `auspice.CSS` which allow embedded auspice visualisations in plain static HTML pages.
+  Read the new docs page for more details: [advanced-functionality/embed.html](https://docs.nextstrain.org/projects/auspice/en/stable/advanced-functionality/embed.html)
+  Note: the technical details of how this works may change in the future, however since it produces JS & CSS which you are expected to vendor any breaking changes will only appear if you update your vendored copy.
+  [#2110](https://github.com/nextstrain/auspice/pull/2110)
 
+## version 3.2.1 - 2026/12/22
 
 * The "show confidence intervals" toggle is now always shown for rectangular trees (when the dataset supports it), fixing a long-standing bug.
   [#2116](https://github.com/nextstrain/auspice/pull/2116)

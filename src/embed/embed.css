@@ -1,0 +1,19 @@
+/**
+ * Embed-only rewrites of rules from `src/css/global.css` which can't be used
+ * as-is, because they target page-level elements (`html`, `body`, …) that an
+ * embedded Auspice doesn't own and that `@scope` can't reach.
+ *
+ * Bundled into `auspice.css` together with `src/css/main.css` and the CSS
+ * imported by the panel components. The host page is expected to wrap
+ * `auspice.css` in `@scope (<container>) { … }`; in that context `:scope`
+ * matches the container element.
+ */
+
+/* From global.css's `html, p, div, input, button` rule. `html` is replaced by
+ * `:scope` so that text which only inherits its font (e.g. SVG <text> in the
+ * tree and entropy panels) gets it from the embed's container rather than from
+ * the host page. */
+:scope, p, div, input, button {
+  font-family: "Lato", "Helvetica Neue", "Helvetica", "sans-serif";
+  font-weight: 400;
+}
