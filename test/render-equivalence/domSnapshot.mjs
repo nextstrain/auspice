@@ -1,17 +1,80 @@
 /**
- * Capture and compare the rendered phyloTree SVG DOM.
+ * Capture and compare the rendered phyloTree SVG DOM, plus the entropy and
+ * frequencies panels.
  *
- * Used by renderEquivalence.mjs to assert that an incrementally-updated tree
- * (phylotree.change()) is identical to a from-scratch full render of the same
- * state. Captures the geometry/colour-critical, stable-id elements (tips, branch
+ * Used by renderEquivalence.mjs to assert that an incrementally-updated view
+ * (phylotree.change() etc) is identical to a from-scratch full render of the same
+ * state.
+ *
+ * Tree: captures the geometry/colour-critical, stable-id elements (tips, branch
  * stems/tees, confidence lines) plus label groups, reading BOTH inline style and
  * attribute (style wins, per CSS precedence) and normalizing values so cosmetic
  * draw-vs-update differences (e.g. stroke-width "2" vs "2px") don't register.
+ *
+ * Panels (entropy, frequencies): their elements mostly have no stable ids, so
+ * every element under the panel's <svg> is serialised to a record (its tag/class
+ * ancestry plus geometry/colour/text attributes, numbers rounded to 0.1) and the
+ * two sides are compared as multisets, i.e. independent of DOM order. A panel
+ * that isn't rendered is recorded as `null`; both sides must agree on that too.
  */
 
+/**
+ * Runs in the browser: serialise the entropy + frequencies panels.
+ * Passed directly to page.evaluate, so it must be self-contained (no closures).
+ */
+function snapshotPanelsInPage() {
+  const PANELS = { entropy: "#d3entropyParent", frequencies: "#d3frequenciesSVG" };
+  const NUMERIC = ["x", "y", "x1", "x2", "y1", "y2", "cx", "cy", "r", "width", "height",
+    "opacity", "fill-opacity", "stroke-width", "font-size"];
+  const NUMERIC_STRINGS = ["d", "transform", "points"]; // round every number inside
+  const STRINGS = ["fill", "stroke", "visibility", "display", "text-anchor"];
+  const roundNums = (v) => String(v).replace(/-?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?/gi,
+    (m) => String(Math.round(parseFloat(m) * 10) / 10));
+  const raw = (el, name) => {
+    const s = el.style ? el.style.getPropertyValue(name) : "";
+    return s !== "" && s != null ? s : el.getAttribute(name) || "";
+  };
+  const out = {};
+  for (const [name, sel] of Object.entries(PANELS)) {
+    const svg = document.querySelector(sel);
+    if (!svg) { out[name] = null; continue; }
+    const card = svg.closest('[id$="Card"]');
+    const titleEl = card ? card.querySelector("#CardTitle") : null;
+    const records = [];
+    const walk = (el, path) => {
+      for (const child of el.children) {
+        const tag = child.tagName.toLowerCase();
+        const cls = (child.getAttribute("class") || "").trim();
+        const here = `${path}/${tag}${cls ? "." + cls.split(/\s+/).join(".") : ""}`;
+        const rec = { path: here };
+        if (child.id) rec.id = child.id;
+        for (const a of NUMERIC) { const v = raw(child, a); if (v !== "") rec[a] = roundNums(String(v).replace("px", "")); }
+        for (const a of NUMERIC_STRINGS) { const v = raw(child, a); if (v !== "") rec[a] = roundNums(v); }
+        for (const a of STRINGS) { const v = raw(child, a); if (v !== "") rec[a] = v; }
+        if (tag === "text") {
+          rec.text = child.textContent || "";
+        } else {
+          walk(child, here);
+        }
+        records.push(JSON.stringify(rec));
+      }
+    };
+    walk(svg, "svg");
+    out[name] = {
+      title: titleEl ? titleEl.textContent || "" : "",
+      width: raw(svg, "width"),
+      height: raw(svg, "height"),
+      records,
+    };
+  }
+  return out;
+}
+
+export const PANEL_NAMES = ["entropy", "frequencies"];
+
 /** Runs in the browser: returns a structured snapshot of the tree SVG. */
-export function snapshot(page) {
-  return page.evaluate(() => {
+export async function snapshot(page) {
+  const tree = await page.evaluate(() => {
     const round = (v) => {
       const f = parseFloat(String(v).replace("px", "").trim());
       return Number.isNaN(f) ? String(v) : String(Math.round(f * 10) / 10);
@@ -62,6 +125,8 @@ export function snapshot(page) {
       branchLabels: textGroup("#branchLabels text.branchLabel"),
     };
   });
+  const panels = await page.evaluate(snapshotPanelsInPage);
+  return { ...tree, panels };
 }
 
 /** Known draw-vs-update inconsistencies to ignore (documented, not regressions). */
@@ -105,7 +170,58 @@ function diffLabels(cls, ref, incr) {
   return { mismatches, only: { ref: 0, incr: 0 } };
 }
 
-/** Full comparison of two snapshots. Returns {total, byClass, examples}. */
+/** Count occurrences of each record string. */
+function multiset(records) {
+  const m = new Map();
+  for (const r of records) m.set(r, (m.get(r) || 0) + 1);
+  return m;
+}
+
+/** Records in `a` not matched in `b` (respecting multiplicity). */
+function multisetMinus(a, b) {
+  const out = [];
+  for (const [r, n] of a) {
+    const extra = n - (b.get(r) || 0);
+    for (let i = 0; i < extra; i++) out.push(r);
+  }
+  return out;
+}
+
+const truncate = (v, n = 160) => {
+  const str = typeof v === "string" ? v : JSON.stringify(v);
+  return str && str.length > n ? str.slice(0, n) + "…" : str;
+};
+
+/**
+ * Compare one panel. Returns {status, diffs, only, examples} where status is
+ * "absent" (neither side renders it), "present" (both do) or "presence-mismatch".
+ * `diffs` counts panel-level differences (presence, title, size); `only` counts
+ * element records unmatched on each side.
+ */
+function diffPanel(name, ref, incr) {
+  const none = { ref: 0, incr: 0 };
+  if (!ref && !incr) return { status: "absent", diffs: 0, only: none, examples: [] };
+  if (!ref || !incr) {
+    return {
+      status: "presence-mismatch",
+      diffs: 1,
+      only: none,
+      examples: [{ cls: name, id: "(panel)", prop: "present", ref: !!ref, incr: !!incr }],
+    };
+  }
+  const examples = [];
+  for (const k of ["title", "width", "height"]) {
+    if (ref[k] !== incr[k]) examples.push({ cls: name, id: "(panel)", prop: k, ref: ref[k], incr: incr[k] });
+  }
+  const diffs = examples.length;
+  const r = multiset(ref.records), i = multiset(incr.records);
+  const onlyRef = multisetMinus(r, i), onlyIncr = multisetMinus(i, r);
+  for (const rec of onlyRef.slice(0, 2)) examples.push({ cls: name, id: "(element)", prop: "only-in-ref", ref: truncate(rec), incr: null });
+  for (const rec of onlyIncr.slice(0, 2)) examples.push({ cls: name, id: "(element)", prop: "only-in-incr", ref: null, incr: truncate(rec) });
+  return { status: "present", diffs, only: { ref: onlyRef.length, incr: onlyIncr.length }, examples };
+}
+
+/** Full comparison of two snapshots. Returns {total, byClass, examples, panels}. */
 export function compare(ref, incr) {
   const byClass = {};
   const examples = [];
@@ -122,7 +238,15 @@ export function compare(ref, incr) {
     total += mismatches.length;
     for (const m of mismatches.slice(0, 2)) examples.push(m);
   }
-  return { total, byClass, examples: examples.slice(0, 8) };
+  const panels = {};
+  for (const name of PANEL_NAMES) {
+    const { status, diffs, only, examples: panelExamples } = diffPanel(name, ref.panels[name], incr.panels[name]);
+    panels[name] = status;
+    byClass[name] = { diffs, onlyRef: only.ref, onlyIncr: only.incr };
+    total += diffs + only.ref + only.incr;
+    for (const m of panelExamples.slice(0, 4)) examples.push(m);
+  }
+  return { total, byClass, examples: examples.slice(0, 12), panels };
 }
 
 /** Count how many element records changed between two snapshots (for the "op did something" guard). */
@@ -136,12 +260,20 @@ export function countChanged(a, b) {
       if (Object.keys(x).some((k) => x[k] !== y[k])) n++;
     }
   }
+  for (const name of PANEL_NAMES) {
+    const x = a.panels[name], y = b.panels[name];
+    if (!x && !y) continue;
+    if (!x || !y) { n += ((x || y).records.length || 1); continue; }
+    const mx = multiset(x.records), my = multiset(y.records);
+    n += Math.max(multisetMinus(mx, my).length, multisetMinus(my, mx).length);
+    if (x.title !== y.title) n++;
+  }
   return n;
 }
 
 /** A cheap signature for settle-detection (do positions/paths still change?). */
-export function signature(page) {
-  return page.evaluate(() => {
+export async function signature(page) {
+  const treeSig = await page.evaluate(() => {
     const t = [...document.querySelectorAll("circle.tip")].slice(0, 50)
       .map((e) => (e.getAttribute("cx") || "") + (e.style.visibility || "")).join(",");
     const b = [...document.querySelectorAll("path.branch.S")].slice(0, 25)
@@ -150,4 +282,17 @@ export function signature(page) {
       .map((s) => document.querySelectorAll(s).length).join("/");
     return counts + "##" + t + "##" + b;
   });
+  const panels = await page.evaluate(snapshotPanelsInPage);
+  const panelSig = PANEL_NAMES.map((name) => {
+    const p = panels[name];
+    return p ? `${name}:${p.records.length}:${hash(p.title + "|" + p.records.join("\n"))}` : `${name}:absent`;
+  }).join(",");
+  return treeSig + "##" + panelSig;
+}
+
+/** Small non-cryptographic string hash (djb2) to keep signatures compact. */
+function hash(str) {
+  let h = 5381;
+  for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0;
+  return (h >>> 0).toString(16);
 }

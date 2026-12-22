@@ -26,6 +26,53 @@ import { SCENARIOS } from "./scenarios.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * A tall viewport so the entropy panel is (at least partly) on-screen. It only
+ * recomputes its bars while visible (IntersectionObserver); entirely off-screen it
+ * would show stale/"loading" bars after an incremental update by design. Panel
+ * heights scale with the viewport, so the panels are never fully visible: with the
+ * default 720px height the entropy panel sits wholly below the fold.
+ */
+const VIEWPORT = { width: 1280, height: 2400 };
+
+/**
+ * Panels whose data arrives separately (tip-frequencies sidecar) or is computed
+ * lazily (entropy) may not have drawn by the time the tree has. Wait until any
+ * rendered panel has content. Soft: on timeout we carry on and let the comparison
+ * report whatever is there.
+ */
+async function waitForPanels(page, timeout = 15000) {
+  try {
+    await page.waitForFunction(() => {
+      const entropy = document.querySelector("#d3entropyParent");
+      if (entropy) {
+        if (entropy.querySelector("rect.loading")) return false;
+        const hasBars = entropy.querySelector("rect.bar");
+        const noMuts = [...entropy.querySelectorAll("text")].some((t) => /mutations/.test(t.textContent || ""));
+        if (!hasBars && !noMuts) return false;
+      }
+      const freqs = document.querySelector("#d3frequenciesSVG");
+      if (freqs && !freqs.querySelector("path")) return false;
+      return true;
+    }, null, { timeout, polling: 250 });
+  } catch {
+    console.warn("    [warn] panels did not finish drawing within timeout");
+  }
+}
+
+/**
+ * Warn if the entropy panel is entirely off-screen: its IntersectionObserver would
+ * then report it as hidden and incremental updates wouldn't recompute its bars.
+ * (Partially visible is fine. Frequencies has no such visibility check.)
+ */
+async function warnIfEntropyOffscreen(page) {
+  const off = await page.evaluate(() => {
+    const el = document.querySelector("#d3entropyParent");
+    return !!el && el.getBoundingClientRect().top >= window.innerHeight;
+  });
+  if (off) console.warn("    [warn] entropy panel is entirely below the viewport; its bars won't recompute");
+}
+
 /** Build a query string, supporting valueless params (value === true -> `key`). */
 function buildQuery(params) {
   const parts = [];
@@ -52,6 +99,7 @@ async function settle(page, { min = 700, max = 30000, interval = 250 } = {}) {
 async function loadFull(page, url, loadTimeout) {
   await page.goto(url, { waitUntil: "commit", timeout: loadTimeout });
   await page.locator("circle.tip").first().waitFor({ state: "attached", timeout: loadTimeout });
+  await waitForPanels(page);
   await settle(page, { max: loadTimeout });
 }
 
@@ -60,12 +108,13 @@ async function driveIncremental(page, path, loadTimeout) {
     history.pushState({}, "", p);
     window.dispatchEvent(new PopStateEvent("popstate"));
   }, path);
+  await waitForPanels(page);
   await settle(page, { max: loadTimeout });
 }
 
 async function runScenario(browser, scn) {
   const loadTimeout = scn.slow ? 180000 : 45000;
-  const ctxIncr = await browser.newContext();
+  const ctxIncr = await browser.newContext({ viewport: VIEWPORT });
   const incrPage = await ctxIncr.newPage();
   const errors = [];
   incrPage.on("pageerror", (e) => errors.push(e.message));
@@ -78,11 +127,12 @@ async function runScenario(browser, scn) {
     params = { ...params, ...step.set };
     await driveIncremental(incrPage, `/${scn.dataset}?${buildQuery(params)}`, loadTimeout);
   }
+  await warnIfEntropyOffscreen(incrPage);
   const incr = await snapshot(incrPage);
   const synced = new URL(incrPage.url()).pathname + new URL(incrPage.url()).search;
   await ctxIncr.close();
 
-  const ctxRef = await browser.newContext();
+  const ctxRef = await browser.newContext({ viewport: VIEWPORT });
   const refPage = await ctxRef.newPage();
   refPage.on("pageerror", (e) => errors.push(e.message));
   await loadFull(refPage, `${BASE_URL}${synced}`, loadTimeout);
@@ -102,6 +152,10 @@ function fmt(scn, r) {
     .map(([k, v]) => `${k}:${v.diffs}${v.onlyRef || v.onlyIncr ? `(+/-${v.onlyRef}/${v.onlyIncr})` : ""}`)
     .join(" ");
   let line = `  [${status}] ${scn.id.padEnd(30)} mismatch=${r.result.total} changed=${r.changed}${counts ? "  " + counts : ""}`;
+  const panels = Object.entries(r.result.panels)
+    .map(([name, status]) => `${name}=${status === "present" ? "yes" : status === "absent" ? "no" : "MISMATCH"}`)
+    .join(" ");
+  line += `  [panels ${panels}]`;
   if (r.changed === 0) line += "  ⚠ op produced no DOM change (drive may have no-oped)";
   if (r.errors.length) line += `  ⚠ ${r.errors.length} pageerror`;
   return line;
