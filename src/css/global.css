@@ -59,3 +59,22 @@ th {
 }
 
 button:focus {outline:0;}
+
+/* Variables - keep in sync with globalStyles.js*/
+:scope {
+  --darkGrey: #333;
+  --medGrey: #888;
+  --lightGrey: #CCC;
+  --brandColor: #5097BA;
+}
+
+/* stop horizontal scroll bar appearing*/
+body {
+  overflow-x: hidden;
+}
+
+strong {
+  background-color: white;
+  color: var(--medGrey);
+  font-size: 94%; /* same as <a>*/
+}
