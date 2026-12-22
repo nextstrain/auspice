@@ -18,6 +18,7 @@ import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { snapshot, compare, SNAPSHOT_FORMAT } from "./domSnapshot.mjs";
+import { writeHtmlReport } from "./htmlReport.mjs";
 import { newDeterministicContext, newDeterministicPage, DETERMINISM_META } from "./determinism.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -96,22 +97,30 @@ function fmtCounts(result) {
  */
 export function compareCommits(argA, argB, { only = null } = {}) {
   const dirA = resolveSnapshotDir(argA), dirB = resolveSnapshotDir(argB);
+  const labelA = path.basename(dirA), labelB = path.basename(dirB);
   const idsA = new Set(scenarioIds(dirA)), idsB = new Set(scenarioIds(dirB));
   let ids = [...idsA].filter((id) => idsB.has(id)).sort();
   if (only) ids = ids.filter((id) => only.includes(id));
-  console.log(`Comparing ${path.basename(dirA)} (A) vs ${path.basename(dirB)} (B), tolerance ±${TOLERANCE}\n`);
+  console.log(`Comparing ${labelA} (A) vs ${labelB} (B), tolerance ±${TOLERANCE}\n`);
   const missing = [...new Set([...idsA, ...idsB])].filter((id) => !(idsA.has(id) && idsB.has(id)) && (!only || only.includes(id)));
   if (missing.length) console.log(`  (not in both, skipped: ${missing.join(", ")})\n`);
   if (!ids.length) throw new Error("no scenarios recorded in both directories");
 
   const failures = [];
+  const scenarios = []; // for the HTML report
   for (const id of ids) {
+    // Print each line and keep it for this scenario's "Diff" tab in the report.
+    const lines = [];
+    const log = (line) => { console.log(line); lines.push(line.replace(/^ {2}/, "")); };
+    const pngA = path.join(dirA, `${id}.png`), pngB = path.join(dirB, `${id}.png`);
+    const shots = { pngA: existsSync(pngA) ? pngA : null, pngB: existsSync(pngB) ? pngB : null };
     const a = JSON.parse(readFileSync(path.join(dirA, `${id}.json`), "utf8"));
     const b = JSON.parse(readFileSync(path.join(dirB, `${id}.json`), "utf8"));
     const formatA = a.meta.snapshotFormat || 1, formatB = b.meta.snapshotFormat || 1;
     if (formatA !== formatB) {
-      console.log(`  [FAIL] ${id.padEnd(34)} not comparable: snapshot format ${formatA} vs ${formatB}; re-record the older one`);
+      log(`  [FAIL] ${id.padEnd(34)} not comparable: snapshot format ${formatA} vs ${formatB}; re-record the older one`);
       failures.push(id);
+      scenarios.push({ id, status: "fail", lines, ...shots, screenshots: "not compared" });
       continue;
     }
     const warnings = [];
@@ -121,22 +130,39 @@ export function compareCommits(argA, argB, { only = null } = {}) {
     if (JSON.stringify(a.meta.viewport) !== JSON.stringify(b.meta.viewport)) warnings.push("viewport differs");
     const result = compare(a.snapshot, b.snapshot, { tolerance: TOLERANCE });
     const pass = result.total === 0;
-    const pngA = path.join(dirA, `${id}.png`), pngB = path.join(dirB, `${id}.png`);
-    const png = existsSync(pngA) && existsSync(pngB)
+    const png = shots.pngA && shots.pngB
       ? (readFileSync(pngA).equals(readFileSync(pngB)) ? "identical" : "differ")
       : "missing";
     const counts = fmtCounts(result);
-    console.log(`  [${pass ? "PASS" : "FAIL"}] ${id.padEnd(34)} mismatch=${result.total}${counts ? "  " + counts : ""}  [screenshots ${png}]`);
-    for (const w of warnings) console.log(`        ⚠ ${w}`);
+    log(`  [${pass ? "PASS" : "FAIL"}] ${id.padEnd(34)} mismatch=${result.total}${counts ? "  " + counts : ""}  [screenshots ${png}]`);
+    for (const w of warnings) log(`        ⚠ ${w}`);
     if (!pass) {
       failures.push(id);
       for (const ex of result.examples) {
-        console.log(`        ${ex.cls} ${ex.id} ${ex.prop}: A=${JSON.stringify(ex.ref)} B=${JSON.stringify(ex.incr)}`);
+        // compare() names its sides ref/incr; here they are commits A and B.
+        const prop = ex.prop === "only-in-ref" ? "only-in-A" : ex.prop === "only-in-incr" ? "only-in-B" : ex.prop;
+        log(`        ${ex.cls} ${ex.id} ${prop}: A=${JSON.stringify(ex.ref)} B=${JSON.stringify(ex.incr)}`);
       }
-      console.log(`        screenshots: ${pngA}\n                     ${pngB}`);
+      log(`        screenshots: ${pngA}\n                     ${pngB}`);
     }
+    if (a.meta.url) lines.push("", `URL: ${a.meta.url}`);
+    scenarios.push({ id, status: pass ? "pass" : "fail", lines, ...shots, screenshots: png });
   }
   console.log(`\n${ids.length - failures.length}/${ids.length} scenarios render the same.`);
   if (failures.length) console.log(`DIFFER: ${failures.join(", ")}`);
+
+  const reportPath = path.join(SNAPSHOT_DIR, `${labelA}-${labelB}.html`);
+  mkdirSync(SNAPSHOT_DIR, { recursive: true });
+  writeHtmlReport(reportPath, {
+    labelA, labelB, scenarios,
+    info: [
+      ["A", `${labelA}${argA !== labelA ? ` (${argA})` : ""}`],
+      ["B", `${labelB}${argB !== labelB ? ` (${argB})` : ""}`],
+      ["tolerance", `±${TOLERANCE}`],
+      ...(missing.length ? [["skipped (not in both)", missing.join(", ")]] : []),
+      ["generated", new Date().toISOString()],
+    ],
+  });
+  console.log(`\nReport: ${reportPath}\n  view with: npx serve ${path.relative(process.cwd(), SNAPSHOT_DIR) || "."}  (then open /${path.basename(reportPath)})`);
   return failures.length === 0;
 }

@@ -37,6 +37,7 @@ The process exits non-zero if any scenario fails.
 - `domSnapshot.mjs` — captures and compares the tree (including streams and grid),
   entropy and frequencies SVG DOM.
 - `crossCommit.mjs` — records each scenario's initial render and compares two recordings.
+- `htmlReport.mjs` — writes the interactive HTML report for a commit comparison.
 - `determinism.mjs` — the seeded `Math.random` and fixed clock (see below).
 - `target.mjs` — builds and serves the code under test (the checkout, or another commit).
 
@@ -194,6 +195,23 @@ ref, a label (a directory name under `snapshots/`) or a path to a snapshot direc
 Only scenarios recorded for both are compared, and `--only` limits them further. It
 exits non-zero if any scenario differs, and prints example differences plus both
 screenshot paths. `--only` works when recording too.
+
+### HTML report
+
+`--compare-commits A B` also writes an interactive report to
+`snapshots/<labelA>-<labelB>.html` (`htmlReport.mjs`; no dependencies, CSS and JS
+inline). It references the screenshots by relative path, so serve the `snapshots`
+directory and open the file there:
+
+```bash
+npx serve test/render-equivalence/snapshots   # then open /<labelA>-<labelB>.html
+```
+
+The sidebar lists the run's details and one button per scenario (green: same render,
+orange: differs or not comparable). For the selected scenario, the main panel shows the
+text printed for it, then a draggable wipe between the screenshots of A (left) and B
+(right). Keys: ↑/↓ change scenario, Shift+←/→ move the wipe. The selected
+scenario is kept in the URL hash.
 
 ### Labels and builds
 
