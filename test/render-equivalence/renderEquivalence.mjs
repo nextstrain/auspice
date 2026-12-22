@@ -26,6 +26,8 @@
  */
 
 import { chromium } from "playwright";
+import { mkdirSync, rmSync } from "node:fs";
+import path from "node:path";
 import { snapshot, compare, countChanged, signature } from "./domSnapshot.mjs";
 import { SCENARIOS } from "./scenarios.mjs";
 import { prepareTarget, stopAll } from "./target.mjs";
@@ -130,37 +132,64 @@ async function driveIncremental(page, path, loadTimeout) {
   await settle(page, { max: loadTimeout });
 }
 
-async function runScenario(browser, scn, baseUrl) {
+/**
+ * Drive one scenario and compare. If `failureShotDir` is given and the scenario
+ * fails, full-page screenshots of the incrementally updated page and of the fresh
+ * load of its URL are written there as <id>-incremental.png and <id>-fresh.png
+ * (stale ones from an earlier failing run are removed when it passes).
+ */
+async function runScenario(browser, scn, baseUrl, { failureShotDir = null } = {}) {
   const loadTimeout = scn.slow ? 180000 : 45000;
-  const ctxIncr = await newDeterministicContext(browser, { viewport: VIEWPORT });
-  const incrPage = await newDeterministicPage(ctxIncr);
-  const errors = [];
-  incrPage.on("pageerror", (e) => errors.push(e.message));
+  const contexts = [];
+  try {
+    const ctxIncr = await newDeterministicContext(browser, { viewport: VIEWPORT });
+    contexts.push(ctxIncr);
+    const incrPage = await newDeterministicPage(ctxIncr);
+    const errors = [];
+    incrPage.on("pageerror", (e) => errors.push(e.message));
 
-  let params = { ...scn.base };
-  await loadFull(incrPage, `${baseUrl}/${scn.dataset}?${buildQuery(params)}`, loadTimeout);
-  const base = await snapshot(incrPage);
+    let params = { ...scn.base };
+    await loadFull(incrPage, `${baseUrl}/${scn.dataset}?${buildQuery(params)}`, loadTimeout);
+    const base = await snapshot(incrPage);
 
-  for (const step of scn.steps) {
-    params = { ...params, ...step.set };
-    await driveIncremental(incrPage, `/${scn.dataset}?${buildQuery(params)}`, loadTimeout);
+    for (const step of scn.steps) {
+      params = { ...params, ...step.set };
+      await driveIncremental(incrPage, `/${scn.dataset}?${buildQuery(params)}`, loadTimeout);
+    }
+    await warnIfEntropyOffscreen(incrPage);
+    const incr = await snapshot(incrPage);
+    const synced = new URL(incrPage.url()).pathname + new URL(incrPage.url()).search;
+
+    // The incremental page stays open (untouched) so it can be screenshotted on failure.
+    const ctxRef = await newDeterministicContext(browser, { viewport: VIEWPORT });
+    contexts.push(ctxRef);
+    const refPage = await newDeterministicPage(ctxRef);
+    refPage.on("pageerror", (e) => errors.push(e.message));
+    await loadFull(refPage, `${baseUrl}${synced}`, loadTimeout);
+    const ref = await snapshot(refPage);
+
+    const result = compare(ref, incr);
+    const changed = countChanged(base, incr);
+    const pass = result.total === 0;
+
+    const shots = [];
+    if (failureShotDir) {
+      const pages = { incremental: incrPage, fresh: refPage };
+      for (const [suffix, page] of Object.entries(pages)) {
+        const file = path.join(failureShotDir, `${scn.id}-${suffix}.png`);
+        if (pass) {
+          rmSync(file, { force: true });
+        } else {
+          mkdirSync(failureShotDir, { recursive: true });
+          await page.screenshot({ path: file, fullPage: true, animations: "disabled", caret: "hide" });
+          shots.push(file);
+        }
+      }
+    }
+    return { pass, changed, result, synced, errors, shots };
+  } finally {
+    for (const ctx of contexts) await ctx.close();
   }
-  await warnIfEntropyOffscreen(incrPage);
-  const incr = await snapshot(incrPage);
-  const synced = new URL(incrPage.url()).pathname + new URL(incrPage.url()).search;
-  await ctxIncr.close();
-
-  const ctxRef = await newDeterministicContext(browser, { viewport: VIEWPORT });
-  const refPage = await newDeterministicPage(ctxRef);
-  refPage.on("pageerror", (e) => errors.push(e.message));
-  await loadFull(refPage, `${baseUrl}${synced}`, loadTimeout);
-  const ref = await snapshot(refPage);
-  await ctxRef.close();
-
-  const result = compare(ref, incr);
-  const changed = countChanged(base, incr);
-  const pass = result.total === 0;
-  return { pass, changed, result, synced, errors };
 }
 
 function fmt(scn, r) {
@@ -223,7 +252,9 @@ async function main() {
           const rec = await recordScenario(browser, scn, target, { viewport: VIEWPORT, url, load: loadFull });
           if (rec.errors.length) console.log(`    [warn] ${rec.errors.length} pageerror while recording ${scn.id}`);
         }
-        r = await runScenario(browser, scn, target.baseUrl);
+        r = await runScenario(browser, scn, target.baseUrl, {
+          failureShotDir: record ? path.join(SNAPSHOT_DIR, target.label) : null,
+        });
       } catch (e) {
         console.log(`  [ERROR] ${scn.id}: ${e.message}`);
         failures.push(scn.id);
@@ -235,6 +266,7 @@ async function main() {
         for (const ex of r.result.examples) {
           console.log(`        ${ex.cls} ${ex.id} ${ex.prop}: ref=${JSON.stringify(ex.ref)} incr=${JSON.stringify(ex.incr)}`);
         }
+        for (const file of r.shots) console.log(`        screenshot: ${file}`);
       }
     }
   } finally {

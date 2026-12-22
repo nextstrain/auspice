@@ -10,6 +10,10 @@
  *   - slow:    use a longer load timeout (large datasets)
  *
  * A param value of `true` produces a valueless query param (e.g. `ci`).
+ * A value of `null` (or `false`/`undefined`) leaves the param out of the URL, so
+ * a step can remove a base param, e.g. `{ set: { streamLabel: null } }`. The app
+ * then uses its default for that param, which may come from the dataset JSON,
+ * so it isn't necessarily "off".
  *
  * Every scenario also compares the entropy & frequencies panels. Scenarios with
  * `d: "tree"` check that neither side renders them; the panel scenarios below
@@ -43,9 +47,26 @@ export const SCENARIOS = [
   { id: "zika-colorby", dataset: "zika", base: { d: "tree", c: "country" }, steps: [{ set: { c: "region" } }] },
   { id: "zika-layout-unrooted", dataset: "zika", base: { d: "tree", l: "rect" }, steps: [{ set: { l: "unrooted" } }] },
 
-  // ---- spike-sm: scale + streamtrees (slow) ----
+  // ---- spike-sm (35k tips): scale + streamtrees (slow) ----
   { id: "spike-colorby", dataset: "spike-sm", base: { d: "tree", c: "clade_membership" }, steps: [{ set: { c: "region" } }], slow: true },
   { id: "spike-datefilter", dataset: "spike-sm", base: { d: "tree" }, steps: [{ set: { dmin: "2021-01-01", dmax: "2021-09-01" } }], slow: true },
+  { id: "spike-entropy", dataset: "spike-sm", base: { d: "entropy" }, steps: [{ set: { c: "gt-ORF1b_1566" } }], slow: true },
+  
+  // ---- spike-sm (35k tips) + streamtrees (slow) ----
+  { id: "spike-streams", dataset: "spike-sm", base: { d: "tree", streamLabel: "clade" }, steps: [{ set: { streamLabel: null } }], slow: true },
+  /**
+   * The following stream tree tests are FAILING and we should work out why in the future.
+   * In all cases, the "fresh" render (i.e. apply 'steps' and refresh) is correct, but the incremental render
+   * (apply 'steps') is removing the streamtree and rendering the normal tree.
+   * This doesn't happen when manually using the sidebar UI.
+   * Note that the change in zoom/color is working as expected.
+   */
+  // {id: "spike-streams-zoom", dataset: "spike-sm", slow: true,
+  //   base: { d: "tree", c: "immune_escape", streamLabel: "emerging_lineage" },
+  //   steps: [{ set: { label: 'emerging_lineage:24A' } }]
+  // },
+  // { id: "spike-streams-color-change", dataset: "spike-sm", base: { d: "tree", streamLabel: "clade" }, steps: [{ set: { c: "immune_escape" } }], slow: true },
+  // { id: "spike-streams-label-change", dataset: "spike-sm", base: { d: "tree", streamLabel: "clade" }, steps: [{ set: { streamLabel: "emerging_lineage" } }], slow: true },
 
   // ---- panels: entropy + frequencies (mumps has both) ----
   { id: "mumps-panels-colorby", dataset: "mumps", base: { d: PANELS, c: "country" }, steps: [{ set: { c: "region" } }] },

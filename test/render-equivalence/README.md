@@ -211,6 +211,12 @@ screenshot paths. `--only` works when recording too.
   which code built it, so when recording, the build is stamped with its label
   (`dist/.render-equiv-build.json`) and rebuilt if the stamp doesn't match.
 
+When recording, an incremental-vs-full **failure** also saves two full-page screenshots
+next to the recordings, to help with debugging:
+`<scenario-id>-incremental.png` (the page after the incremental update) and
+`<scenario-id>-fresh.png` (a fresh load of the URL it ended on). They're removed again
+the next time the scenario passes. With `--no-record` no screenshots are taken.
+
 Recording a label again overwrites its files. Each recording stores its snapshot format
 (`SNAPSHOT_FORMAT` in `domSnapshot.mjs`, bumped whenever what's recorded changes).
 Recordings with different formats aren't compared: the scenario is reported as "not
