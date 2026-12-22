@@ -4,7 +4,8 @@
  *
  * Used by renderEquivalence.mjs to assert that an incrementally-updated view
  * (phylotree.change() etc) is identical to a from-scratch full render of the same
- * state.
+ * state, and by crossCommit.mjs to compare two commits' renders (with a numeric
+ * tolerance; see compare()).
  *
  * Tree: captures the geometry/colour-critical, stable-id elements (tips, branch
  * stems/tees, confidence lines) plus label groups, reading BOTH inline style and
@@ -139,8 +140,59 @@ const ALLOWLIST = {
 
 const KEYED = ["tips", "branchS", "branchT", "conf"];
 
+const NUM_RE = /-?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?/gi;
+const EPS = 1e-9; // so that e.g. 12.1 vs 12.0 counts as within 0.1
+
+/** Split a value into its non-numeric skeleton and the numbers within it. */
+function skeleton(v) {
+  const nums = [];
+  const skel = String(v).replace(NUM_RE, (m) => { nums.push(parseFloat(m)); return "#"; });
+  return { skel, nums };
+}
+
+/**
+ * Equal, or (with tolerance > 0) identical apart from numbers that each differ by
+ * at most `tolerance`. Applies to plain numbers and numbers inside strings
+ * (path `d`, transforms, serialised panel records).
+ */
+function closeEnough(a, b, tolerance) {
+  if (a === b) return true;
+  if (!tolerance) return false;
+  const A = skeleton(a), B = skeleton(b);
+  if (A.skel !== B.skel || A.nums.length !== B.nums.length) return false;
+  return A.nums.every((n, i) => Math.abs(n - B.nums[i]) <= tolerance + EPS);
+}
+
+/**
+ * Order-independent matching of two lists of record strings. Exact matches
+ * first; with tolerance, leftovers are then paired greedily with a record of the
+ * same skeleton whose numbers are all within tolerance. Returns the unmatched
+ * records on each side.
+ */
+function matchRecords(refList, incrList, tolerance) {
+  const r = multiset(refList), i = multiset(incrList);
+  let onlyRef = multisetMinus(r, i), onlyIncr = multisetMinus(i, r);
+  if (!tolerance || !onlyRef.length || !onlyIncr.length) return { onlyRef, onlyIncr };
+  const pool = new Map(); // skeleton -> unmatched incr records
+  for (const rec of onlyIncr) {
+    const k = skeleton(rec).skel;
+    if (!pool.has(k)) pool.set(k, []);
+    pool.get(k).push(rec);
+  }
+  const stillRef = [];
+  for (const rec of onlyRef) {
+    const candidates = pool.get(skeleton(rec).skel);
+    const idx = candidates ? candidates.findIndex((c) => closeEnough(rec, c, tolerance)) : -1;
+    if (idx === -1) stillRef.push(rec);
+    else candidates.splice(idx, 1);
+  }
+  onlyRef = stillRef;
+  onlyIncr = [...pool.values()].flat();
+  return { onlyRef, onlyIncr };
+}
+
 /** Compare two id-keyed element maps; returns mismatch records. */
-function diffKeyed(cls, ref, incr) {
+function diffKeyed(cls, ref, incr, tolerance) {
   const mismatches = [];
   const only = { ref: 0, incr: 0 };
   const allow = ALLOWLIST[cls] || new Set();
@@ -151,22 +203,24 @@ function diffKeyed(cls, ref, incr) {
     if (!b) { only.ref++; continue; }
     for (const k of Object.keys(a)) {
       if (allow.has(k)) continue;
-      if (a[k] !== b[k]) mismatches.push({ cls, id, prop: k, ref: a[k], incr: b[k] });
+      if (!closeEnough(a[k], b[k], tolerance)) mismatches.push({ cls, id, prop: k, ref: a[k], incr: b[k] });
     }
   }
   return { mismatches, only };
 }
 
-/** Compare label lists (order-independent) after allowlisting props. */
-function diffLabels(cls, ref, incr) {
+/**
+ * Compare label lists (order-independent) after allowlisting props. Each
+ * unmatched label on either side is one mismatch.
+ */
+function diffLabels(cls, ref, incr, tolerance) {
   const allow = ALLOWLIST[cls] || new Set();
   const key = (r) => JSON.stringify(Object.fromEntries(Object.entries(r).filter(([k]) => !allow.has(k))));
-  const rc = ref.map(key).sort(), ic = incr.map(key).sort();
-  const mismatches = [];
-  if (rc.length !== ic.length) mismatches.push({ cls, id: "(count)", prop: "length", ref: rc.length, incr: ic.length });
-  for (let i = 0; i < Math.max(rc.length, ic.length); i++) {
-    if (rc[i] !== ic[i]) { mismatches.push({ cls, id: `[${i}]`, prop: "record", ref: rc[i], incr: ic[i] }); break; }
-  }
+  const { onlyRef, onlyIncr } = matchRecords(ref.map(key), incr.map(key), tolerance);
+  const mismatches = [
+    ...onlyRef.map((rec) => ({ cls, id: "(label)", prop: "only-in-ref", ref: rec, incr: null })),
+    ...onlyIncr.map((rec) => ({ cls, id: "(label)", prop: "only-in-incr", ref: null, incr: rec })),
+  ];
   return { mismatches, only: { ref: 0, incr: 0 } };
 }
 
@@ -198,7 +252,7 @@ const truncate = (v, n = 160) => {
  * `diffs` counts panel-level differences (presence, title, size); `only` counts
  * element records unmatched on each side.
  */
-function diffPanel(name, ref, incr) {
+function diffPanel(name, ref, incr, tolerance) {
   const none = { ref: 0, incr: 0 };
   if (!ref && !incr) return { status: "absent", diffs: 0, only: none, examples: [] };
   if (!ref || !incr) {
@@ -214,33 +268,36 @@ function diffPanel(name, ref, incr) {
     if (ref[k] !== incr[k]) examples.push({ cls: name, id: "(panel)", prop: k, ref: ref[k], incr: incr[k] });
   }
   const diffs = examples.length;
-  const r = multiset(ref.records), i = multiset(incr.records);
-  const onlyRef = multisetMinus(r, i), onlyIncr = multisetMinus(i, r);
+  const { onlyRef, onlyIncr } = matchRecords(ref.records, incr.records, tolerance);
   for (const rec of onlyRef.slice(0, 2)) examples.push({ cls: name, id: "(element)", prop: "only-in-ref", ref: truncate(rec), incr: null });
   for (const rec of onlyIncr.slice(0, 2)) examples.push({ cls: name, id: "(element)", prop: "only-in-incr", ref: null, incr: truncate(rec) });
   return { status: "present", diffs, only: { ref: onlyRef.length, incr: onlyIncr.length }, examples };
 }
 
-/** Full comparison of two snapshots. Returns {total, byClass, examples, panels}. */
-export function compare(ref, incr) {
+/**
+ * Full comparison of two snapshots. Returns {total, byClass, examples, panels}.
+ * `tolerance` (default 0: exact) is the largest allowed difference for any number,
+ * see closeEnough().
+ */
+export function compare(ref, incr, { tolerance = 0 } = {}) {
   const byClass = {};
   const examples = [];
   let total = 0;
   for (const cls of KEYED) {
-    const { mismatches, only } = diffKeyed(cls, ref[cls], incr[cls]);
+    const { mismatches, only } = diffKeyed(cls, ref[cls], incr[cls], tolerance);
     byClass[cls] = { diffs: mismatches.length, onlyRef: only.ref, onlyIncr: only.incr };
     total += mismatches.length + only.ref + only.incr;
     for (const m of mismatches.slice(0, 4)) examples.push(m);
   }
   for (const cls of ["tipLabels", "branchLabels"]) {
-    const { mismatches } = diffLabels(cls, ref[cls], incr[cls]);
+    const { mismatches } = diffLabels(cls, ref[cls], incr[cls], tolerance);
     byClass[cls] = { diffs: mismatches.length };
     total += mismatches.length;
     for (const m of mismatches.slice(0, 2)) examples.push(m);
   }
   const panels = {};
   for (const name of PANEL_NAMES) {
-    const { status, diffs, only, examples: panelExamples } = diffPanel(name, ref.panels[name], incr.panels[name]);
+    const { status, diffs, only, examples: panelExamples } = diffPanel(name, ref.panels[name], incr.panels[name], tolerance);
     panels[name] = status;
     byClass[name] = { diffs, onlyRef: only.ref, onlyIncr: only.incr };
     total += diffs + only.ref + only.incr;

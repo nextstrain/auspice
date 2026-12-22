@@ -17,6 +17,8 @@ s3/
 /datasets/
 /test/profiling/baselines/
 !test/profiling/baselines/.gitkeep
+/test/render-equivalence/snapshots/
+/test/render-equivalence/.server.log
 
 ### OSX ###
 .DS_Store

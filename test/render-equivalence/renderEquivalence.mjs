@@ -11,18 +11,26 @@
  * createStateFromQueryOrJSONs) — the same phylotree.change() path a control uses,
  * with zero source changes. Reference: a fresh page at the app's resulting URL.
  *
- *   npm run render-equiv            (reuses the current dist/ build)
- *   npm run render-equiv -- --build (force a fresh build first)
- *   npm run render-equiv -- --only ebola-colorby-categorical,ebola-zoom
+ * Each run also records every scenario's initial state (see ./crossCommit.mjs)
+ * so that two commits can be compared afterwards.
  *
- * Scenarios are defined in ./scenarios.mjs. Build + server orchestration is
- * shared with the profiling harness (../profiling/buildAndServe.mjs).
+ *   npm run render-equiv                  (reuses the current dist/ build)
+ *   npm run render-equiv -- --build       (force a fresh build first)
+ *   npm run render-equiv -- --only ebola-colorby-categorical,ebola-zoom
+ *   npm run render-equiv -- --no-record   (don't record snapshots/screenshots)
+ *   npm run render-equiv -- --commit master   (run against another commit, built in a worktree)
+ *   npm run render-equiv -- --compare-commits master HEAD   (compare recordings; no browser)
+ *
+ * Scenarios are defined in ./scenarios.mjs. Build + server orchestration is in
+ * ./target.mjs, which shares the profiling harness's (../profiling/buildAndServe.mjs).
  */
 
 import { chromium } from "playwright";
-import { ensureTimingBuild, startServer, stopServer, BASE_URL } from "../profiling/buildAndServe.mjs";
 import { snapshot, compare, countChanged, signature } from "./domSnapshot.mjs";
 import { SCENARIOS } from "./scenarios.mjs";
+import { prepareTarget, stopAll } from "./target.mjs";
+import { newDeterministicContext, newDeterministicPage } from "./determinism.mjs";
+import { recordScenario, compareCommits, SNAPSHOT_DIR } from "./crossCommit.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -112,15 +120,15 @@ async function driveIncremental(page, path, loadTimeout) {
   await settle(page, { max: loadTimeout });
 }
 
-async function runScenario(browser, scn) {
+async function runScenario(browser, scn, baseUrl) {
   const loadTimeout = scn.slow ? 180000 : 45000;
-  const ctxIncr = await browser.newContext({ viewport: VIEWPORT });
-  const incrPage = await ctxIncr.newPage();
+  const ctxIncr = await newDeterministicContext(browser, { viewport: VIEWPORT });
+  const incrPage = await newDeterministicPage(ctxIncr);
   const errors = [];
   incrPage.on("pageerror", (e) => errors.push(e.message));
 
   let params = { ...scn.base };
-  await loadFull(incrPage, `${BASE_URL}/${scn.dataset}?${buildQuery(params)}`, loadTimeout);
+  await loadFull(incrPage, `${baseUrl}/${scn.dataset}?${buildQuery(params)}`, loadTimeout);
   const base = await snapshot(incrPage);
 
   for (const step of scn.steps) {
@@ -132,10 +140,10 @@ async function runScenario(browser, scn) {
   const synced = new URL(incrPage.url()).pathname + new URL(incrPage.url()).search;
   await ctxIncr.close();
 
-  const ctxRef = await browser.newContext({ viewport: VIEWPORT });
-  const refPage = await ctxRef.newPage();
+  const ctxRef = await newDeterministicContext(browser, { viewport: VIEWPORT });
+  const refPage = await newDeterministicPage(ctxRef);
   refPage.on("pageerror", (e) => errors.push(e.message));
-  await loadFull(refPage, `${BASE_URL}${synced}`, loadTimeout);
+  await loadFull(refPage, `${baseUrl}${synced}`, loadTimeout);
   const ref = await snapshot(refPage);
   await ctxRef.close();
 
@@ -161,22 +169,51 @@ function fmt(scn, r) {
   return line;
 }
 
+/** Value following a flag, or null if the flag is absent. */
+function flagValue(argv, flag, count = 1) {
+  const i = argv.indexOf(flag);
+  if (i < 0) return null;
+  const vals = argv.slice(i + 1, i + 1 + count);
+  if (vals.length < count || vals.some((v) => v.startsWith("--"))) {
+    throw new Error(`${flag} takes ${count} argument${count > 1 ? "s" : ""}`);
+  }
+  return count === 1 ? vals[0] : vals;
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   const build = argv.includes("--build");
-  const onlyIdx = argv.indexOf("--only");
-  const only = onlyIdx >= 0 ? argv[onlyIdx + 1].split(",") : null;
-  const scenarios = only ? SCENARIOS.filter((s) => only.includes(s.id)) : SCENARIOS;
+  const record = !argv.includes("--no-record");
+  const commit = flagValue(argv, "--commit");
+  const compareArgs = flagValue(argv, "--compare-commits", 2);
+  const onlyArg = flagValue(argv, "--only");
+  const only = onlyArg ? onlyArg.split(",") : null;
 
-  await ensureTimingBuild({ force: build });
-  await startServer();
+  if (compareArgs) {
+    if (!compareCommits(compareArgs[0], compareArgs[1], { only })) process.exitCode = 1;
+    return;
+  }
+
+  const scenarios = only ? SCENARIOS.filter((s) => only.includes(s.id)) : SCENARIOS;
+  if (only && scenarios.length !== only.length) {
+    const known = new Set(SCENARIOS.map((s) => s.id));
+    throw new Error(`unknown scenario(s): ${only.filter((id) => !known.has(id)).join(", ")}`);
+  }
+
+  const target = await prepareTarget({ commit, force: build, record });
+  console.log(`[target] ${target.label} at ${target.baseUrl}${record ? `; recording to ${SNAPSHOT_DIR}/${target.label}/` : ""}`);
   const browser = await chromium.launch({ headless: true });
   const failures = [];
   try {
     for (const scn of scenarios) {
       let r;
       try {
-        r = await runScenario(browser, scn);
+        if (record) {
+          const url = `${target.baseUrl}/${scn.dataset}?${buildQuery(scn.base)}`;
+          const rec = await recordScenario(browser, scn, target, { viewport: VIEWPORT, url, load: loadFull });
+          if (rec.errors.length) console.log(`    [warn] ${rec.errors.length} pageerror while recording ${scn.id}`);
+        }
+        r = await runScenario(browser, scn, target.baseUrl);
       } catch (e) {
         console.log(`  [ERROR] ${scn.id}: ${e.message}`);
         failures.push(scn.id);
@@ -192,7 +229,7 @@ async function main() {
     }
   } finally {
     await browser.close();
-    await stopServer();
+    await target.stop();
   }
   console.log(`\n${scenarios.length - failures.length}/${scenarios.length} scenarios passed.`);
   if (failures.length) {
@@ -201,4 +238,4 @@ async function main() {
   }
 }
 
-main().catch((e) => { console.error("[FATAL]", e); stopServer().finally(() => process.exit(1)); });
+main().catch((e) => { console.error("[FATAL]", e); stopAll().finally(() => process.exit(1)); });
