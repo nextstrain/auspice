@@ -24,6 +24,9 @@ npm run profile
 # compare a run against a previous baseline (before/after):
 npm run profile -- --baseline test/profiling/baselines/baseline-latest.json
 
+# compare two existing baselines without profiling anything (no build/server/browser):
+npm run profile -- --compare before.json after.json
+
 # emulate a slower device (also lifts small-tree spans above perf.js's 20ms floor):
 npm run profile -- --throttle 4
 
