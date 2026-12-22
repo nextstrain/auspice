@@ -1,10 +1,10 @@
 # Auspice profiling
 
-There are two harnesses in `test/profiling/`:
+`npm run profile` collects JS timing measurements across a number of example datasets & actions.
+Its intention is to be run against different versions of the code to see any performance changes.
 
-1. `npm run profile` which collects JS timing measurements across a number of example datasets & actions.
-  Its intention is to be run against different versions of the code to see any performance changes.
-2. `npm run render-equiv` is a render-equivalence suite to check that in-app actions produce the exact same SVG DOM as a from-scratch full render of the same end state.
+See also `test/render-equivalence/` (`npm run render-equiv`), which checks that incremental
+tree updates produce the same SVG DOM as a full render.
 
 ## Timing profiles
 
@@ -63,24 +63,3 @@ Outputs land in `test/profiling/baselines/`:
 - **Render-complete signal.** Waits for the `phyloTree render()` timer line (not
   `networkidle`, which is meaningless for a 35k-tip D3 render), with a
   `svg#MainTree circle.tip` DOM fallback.
-
-
-
-## Render-equivalence suite
-
-A regression suite (`renderEquivalence.mjs` + `domSnapshot.mjs`) that guards the
-incremental tree-update path. For each operation (colorBy, layout, distance, filter,
-zoom, confidence, …) and for sequences of operations, it drives the **incremental**
-update in-app — via `history.pushState` + a `popstate` event, which the app's own
-listener turns into an incremental `phylotree.change()` (zero source changes) — and
-asserts the settled SVG DOM is **identical** to a from-scratch **full render** of the
-same end state (a fresh page at the app's resulting URL). Any mismatch is a stale-DOM
-regression.
-
-```bash
-npm run render-equiv                 # reuse current dist/ build
-npm run render-equiv -- --build      # force a fresh build first
-npm run render-equiv -- --only ebola-zoom,ebola-filter-date-colorby
-```
-
-Run it after any change to the tree render/update code.

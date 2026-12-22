@@ -14,11 +14,15 @@
  *   npm run render-equiv            (reuses the current dist/ build)
  *   npm run render-equiv -- --build (force a fresh build first)
  *   npm run render-equiv -- --only ebola-colorby-categorical,ebola-zoom
+ *
+ * Scenarios are defined in ./scenarios.mjs. Build + server orchestration is
+ * shared with the profiling harness (../profiling/buildAndServe.mjs).
  */
 
 import { chromium } from "playwright";
-import { ensureTimingBuild, startServer, stopServer, BASE_URL } from "./buildAndServe.mjs";
+import { ensureTimingBuild, startServer, stopServer, BASE_URL } from "../profiling/buildAndServe.mjs";
 import { snapshot, compare, countChanged, signature } from "./domSnapshot.mjs";
+import { SCENARIOS } from "./scenarios.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -58,38 +62,6 @@ async function driveIncremental(page, path, loadTimeout) {
   }, path);
   await settle(page, { max: loadTimeout });
 }
-
-// --- Scenarios -------------------------------------------------------------
-// dataset: URL path segment. base: initial query params. steps: each merges
-// `set` into the running params and drives one incremental op.
-const SCENARIOS = [
-  // ---- ebola: single operations ----
-  { id: "ebola-colorby-categorical", dataset: "ebola-ebov-2013", base: { d: "tree", c: "country" }, steps: [{ set: { c: "division" } }] },
-  { id: "ebola-colorby-continuous", dataset: "ebola-ebov-2013", base: { d: "tree", c: "country" }, steps: [{ set: { c: "num_date" } }] },
-  { id: "ebola-layout-radial", dataset: "ebola-ebov-2013", base: { d: "tree", l: "rect" }, steps: [{ set: { l: "radial" } }] },
-  { id: "ebola-layout-unrooted", dataset: "ebola-ebov-2013", base: { d: "tree", l: "rect" }, steps: [{ set: { l: "unrooted" } }] },
-  { id: "ebola-layout-clock", dataset: "ebola-ebov-2013", base: { d: "tree", l: "rect" }, steps: [{ set: { l: "clock" } }] },
-  { id: "ebola-layout-scatter", dataset: "ebola-ebov-2013", base: { d: "tree", l: "rect" }, steps: [{ set: { l: "scatter" } }] },
-  { id: "ebola-distance", dataset: "ebola-ebov-2013", base: { d: "tree", m: "num_date" }, steps: [{ set: { m: "div" } }] },
-  { id: "ebola-datefilter", dataset: "ebola-ebov-2013", base: { d: "tree" }, steps: [{ set: { dmin: "2014-08-01", dmax: "2015-03-01" } }] },
-  { id: "ebola-traitfilter", dataset: "ebola-ebov-2013", base: { d: "tree" }, steps: [{ set: { f_country: "Sierra Leone" } }] },
-  { id: "ebola-zoom", dataset: "ebola-ebov-2013", base: { d: "tree" }, steps: [{ set: { f_country: "Sierra Leone", treeZoom: "selected" } }] },
-  { id: "ebola-confidence", dataset: "ebola-ebov-2013", base: { d: "tree", m: "num_date" }, steps: [{ set: { ci: true } }] },
-
-  // ---- ebola: combinations (sequenced incremental ops) ----
-  { id: "ebola-filter-then-colorby", dataset: "ebola-ebov-2013", base: { d: "tree", c: "country" }, steps: [{ set: { f_country: "Sierra Leone" } }, { set: { c: "division" } }] },
-  { id: "ebola-colorby-then-zoom", dataset: "ebola-ebov-2013", base: { d: "tree", c: "country" }, steps: [{ set: { c: "division" } }, { set: { f_country: "Sierra Leone", treeZoom: "selected" } }] },
-  { id: "ebola-date-then-layout", dataset: "ebola-ebov-2013", base: { d: "tree" }, steps: [{ set: { dmin: "2014-08-01", dmax: "2015-03-01" } }, { set: { l: "radial" } }] },
-  { id: "ebola-filter-date-colorby", dataset: "ebola-ebov-2013", base: { d: "tree", c: "country" }, steps: [{ set: { f_country: "Sierra Leone" } }, { set: { dmin: "2014-08-01", dmax: "2015-03-01" } }, { set: { c: "division" } }] },
-
-  // ---- zika: variety ----
-  { id: "zika-colorby", dataset: "zika", base: { d: "tree", c: "country" }, steps: [{ set: { c: "region" } }] },
-  { id: "zika-layout-unrooted", dataset: "zika", base: { d: "tree", l: "rect" }, steps: [{ set: { l: "unrooted" } }] },
-
-  // ---- spike-sm: scale + streamtrees (slow) ----
-  { id: "spike-colorby", dataset: "spike-sm", base: { d: "tree", c: "clade_membership" }, steps: [{ set: { c: "region" } }], slow: true },
-  { id: "spike-datefilter", dataset: "spike-sm", base: { d: "tree" }, steps: [{ set: { dmin: "2021-01-01", dmax: "2021-09-01" } }], slow: true },
-];
 
 async function runScenario(browser, scn) {
   const loadTimeout = scn.slow ? 180000 : 45000;
