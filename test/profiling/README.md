@@ -39,6 +39,11 @@ Outputs land in `test/profiling/baselines/`:
   scenario × marker × span: median/p95/count/total + raw samples).
 - `report-<gitSha>.md` — ranked hotspot report (also printed to stdout).
 
+When comparing (`--baseline` or `--compare`), the report starts with four extra sections:
+the top 10 reductions and increases in median, ranked by absolute change (ms) and then by
+percentage change. Changes under 10ms are left out, and each span appears at most once, in
+the scenario where it changed the most.
+
 #### How it works
 
 - **Timers must be compiled in.** Normal builds strip `timerStart`/`timerEnd`
