@@ -9,6 +9,7 @@ import { getDefaultControlsState, shouldDisplayTemporalConfidence } from "../red
 import { getDefaultFrequenciesState } from "../reducers/frequencies";
 import { countTraitsAcrossTree, calcTotalTipsInTree, gatherTraitNames } from "../util/treeCountingHelpers";
 import { calcEntropyInView } from "../util/entropy";
+import { timerStart, timerEnd } from "../util/perf";
 import { treeJsonToState } from "../util/treeJsonProcessing";
 import { castIncorrectTypes } from "../util/castJsonTypes";
 import { genomeMap as createGenomeMap } from "../util/entropyCreateStateFromJsons";
@@ -877,6 +878,7 @@ export const createStateFromQueryOrJSONs = ({
   query,
   dispatch
 }) => {
+  timerStart("createStateFromQueryOrJSONs");
   let tree, treeToo, entropy, controls, metadata, narrative, frequencies, measurements;
   /* first task is to create metadata, entropy, controls & tree partial state */
   if (json) {
@@ -1126,6 +1128,7 @@ export const createStateFromQueryOrJSONs = ({
   /* if narratives then switch the query back to ?n=<SLIDE> for display */
   if (narrativeBlocks) query = {n: narrativeSlideIdx};
 
+  timerEnd("createStateFromQueryOrJSONs");
   return {tree, treeToo, metadata, entropy, controls, narrative, frequencies, measurements, query};
 };
 

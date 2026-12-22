@@ -2,6 +2,7 @@ import { getDefaultTreeState } from "../reducers/tree";
 import { Mutations, ReduxNode, TreeState } from "../reducers/tree/types";
 import { getVaccineFromNode, getTraitFromNode, getDivFromNode } from "./treeMiscHelpers";
 import { calcFullTipCounts } from "./treeCountingHelpers";
+import { timerStart, timerEnd } from "./perf";
 
 const pseudoRandomName = (): string => (Math.random()*1e32).toString(36).slice(0, 6);
 
@@ -179,6 +180,7 @@ const collectObservedMutations = (nodesArray: ReduxNode[]): Mutations => {
 };
 
 export const treeJsonToState = (treeJSON): TreeState => {
+  timerStart("treeJsonToState");
   const trees = Array.isArray(treeJSON) ? treeJSON : [treeJSON];
   const nodesArray: ReduxNode[] = [];
   const subtreeIndicies = [];
@@ -196,6 +198,7 @@ export const treeJsonToState = (treeJSON): TreeState => {
   });
   const availableBranchLabels = processBranchLabelsInPlace(nodesArray);
   const observedMutations = collectObservedMutations(nodesArray);
+  timerEnd("treeJsonToState");
   return {
     ...getDefaultTreeState(),
     nodes,
