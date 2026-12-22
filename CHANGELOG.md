@@ -1,5 +1,8 @@
 # Changelog
 
+## version 3.2.1 - 2026/12/22
+
+
 * The "show confidence intervals" toggle is now always shown for rectangular trees (when the dataset supports it), fixing a long-standing bug.
   [#2116](https://github.com/nextstrain/auspice/pull/2116)
 * Amino Acid mutations to/from a gap character are now ignored for the purposes of entropy calculations and the branch-length counts introduced in version 3.2.0.
