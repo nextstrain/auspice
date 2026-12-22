@@ -34,7 +34,8 @@ The process exits non-zero if any scenario fails.
 
 - `renderEquivalence.mjs` — entrypoint: drives each scenario and reports PASS/FAIL.
 - `scenarios.mjs` — scenario definitions (dataset, starting params, incremental steps).
-- `domSnapshot.mjs` — captures and compares the tree, entropy and frequencies SVG DOM.
+- `domSnapshot.mjs` — captures and compares the tree (including streams and grid),
+  entropy and frequencies SVG DOM.
 - `crossCommit.mjs` — records each scenario's initial render and compares two recordings.
 - `determinism.mjs` — the seeded `Math.random` and fixed clock (see below).
 - `target.mjs` — builds and serves the code under test (the checkout, or another commit).
@@ -47,23 +48,114 @@ error. Fetch the larger test datasets (e.g. `spike-sm`) with `node scripts/fetch
 
 ## What is compared
 
-**Tree** (main tree SVG): tip circles (position, radius, fill, stroke, visibility),
-branch stems and tees (path, stroke, stroke-width, visibility), confidence intervals,
-and label groups, matched by element id. Values are normalised so cosmetic
-draw-vs-update differences (e.g. `2` vs `2px`) don't register.
+A snapshot (`domSnapshot.mjs`) records the elements below and nothing else. Values are
+read from the inline style first, then the attribute (style wins, as in CSS). CSS
+stylesheets and computed styles are **not** read. Both checks (incremental-vs-full and
+commit-vs-commit) compare the same snapshot.
 
-**Entropy and frequencies panels**: every element under the panel's `<svg>` is
-serialised (tag/class ancestry, id, geometry, colour, visibility, text; numbers
-rounded to 0.1) and the two sides are compared as multisets, so DOM order doesn't
-matter. The panel title and SVG size are compared too. If a panel isn't rendered, both
-sides must agree on that. Each result line shows `[panels entropy=yes|no
-frequencies=yes|no]` so you can see whether a panel was actually exercised.
+### Tree
+
+Tree selectors are document-wide, not limited to `#MainTree`, so a second tree
+(tanglegram) contributes too, as long as its element ids don't clash. Elements are
+matched by id. Numbers are rounded to 0.1 and `px` is removed, so `2` and `2px` are
+equal.
+
+| Element | Selector | Properties |
+|---|---|---|
+| Tips | `circle.tip` | `cx`, `cy`, `r`, `fill`, `stroke`, `visibility` |
+| Branch stems | `path.branch.S` | `d`, `stroke`, `stroke-width`, `visibility` |
+| Branch tees | `path.branch.T` | `d`, `stroke`, `stroke-width`, `visibility` |
+| Confidence intervals | `path.conf` | `d`, `stroke`, `stroke-width` |
+| Tip labels | `#tipLabels text.tipLabel` | text, `x`, `y`, `visibility`, `font-size` |
+| Branch labels | `#branchLabels text.branchLabel` | text, `y`, `visibility`, `font-size` (`x` is skipped; see the allowlist in `domSnapshot.mjs`) |
+
+Branch path `d` strings aren't rounded (but cross-commit tolerance still applies to each
+number in them). Labels have no ids, so they're compared as multisets.
+
+**Streams and grid.** These are recorded group by group, within each tree's `<svg>`
+(`#MainTree`, and `#SecondTree` for a tanglegram). Each element in a group becomes one
+record, in the same way as the panels below: its ancestry, numeric attributes rounded to
+0.1, colours and text. Records are compared as multisets. A group that isn't drawn
+records no elements.
+
+| Reported as | Groups | Elements |
+|---|---|---|
+| `streams` | `#streams` | each stream's `g.streamGroup`; its connectors (`path.connectorPath`: joiner and backbone, `d`, `stroke`, `stroke-width`); its stream areas (`path.ripple`: `d`, `fill`) |
+| `streamLabels` | `#stream-labels` | stream labels (`text.labelText`): text, `x`, `y`, `font-size`, `visibility`, `text-anchor`, `dominant-baseline` |
+| `grid` | `#majorGrid`, `#minorGrid`, `#temporalWindow` | grid lines (`d`, `stroke`, `stroke-width`, `visibility`) and the date-filter shading rects |
+| `gridText` | `#gridText`, `#axisText` | tick labels and axis titles: text, `x`, `y`, `font-size`, `fill`, `visibility`, `text-anchor` |
+
+The grid groups (`grid`, `gridText`) **skip invisible elements**: any element whose
+own `visibility` is `hidden` or whose `opacity` is 0, along with its descendants. When
+the incremental path removes the grid (e.g. switching to the unrooted layout) it hides
+the old elements rather than deleting them. The date-filter shading rects keep stale
+geometry at opacity 0. A full render has neither. Stream groups don't skip
+invisible elements yet; to change that, set `skipInvisible` in `TREE_GROUPS` in
+`domSnapshot.mjs`.
+
+With streams on, the tips and branches inside streams aren't drawn, so the stream
+elements are what gets compared for those parts of the tree.
+
+**Not recorded for the tree:**
+- the regression line (scatterplot) and vaccine crosses;
+- tanglegram connecting lines;
+- tip and branch properties not listed above, e.g. `fill-opacity`, `stroke-opacity`,
+  `stroke-dasharray`, `font-family`, `font-weight`, and anything set by CSS classes.
+
+### Entropy and frequencies panels
+
+For each panel, **every element under its `<svg>`** is turned into one record (children
+of a `<text>` are not visited). Panels have few stable ids, so records are compared as
+multisets, independent of DOM order. Each record holds:
+
+- `path`: the element's ancestry as `tag.class` from the `<svg>` down (e.g.
+  `svg/g/rect.bar`), and its `id`, if any;
+- numbers (rounded to 0.1): `x`, `y`, `x1`, `x2`, `y1`, `y2`, `cx`, `cy`, `r`,
+  `width`, `height`, `opacity`, `fill-opacity`, `stroke-width`, `font-size`;
+- strings with every number in them rounded to 0.1: `d`, `transform`, `points`;
+- exact strings: `fill`, `stroke`, `visibility`, `display`, `text-anchor`;
+- for `<text>`: its text content.
+
+The panel's card title (`#CardTitle`) and the `<svg>`'s `width` and `height` are also
+compared. A panel that isn't rendered is recorded as absent, and both sides have to
+agree on that.
+
+**Entropy** (`svg#d3entropyParent`) includes:
+- bars (`rect.bar`, with per-position ids), the "data loading" placeholder
+  (`rect.loading`) and the "no mutations" text;
+- the main and navigation x-axes, the y-axis (tick lines and text) and the axis label;
+- gene/CDS annotations in both tracks (`rect.gene` / `path.gene` and their name text);
+- the navigation brush: its selection rect and handles, the custom wrap-around selection
+  (`rect.selection-wrapping`), the clip path (`#cliprect`) and the key-press overlay.
+
+**Frequencies** (`svg#d3frequenciesSVG`) includes:
+- the stream areas (`path` with `d`, `fill` and `opacity`) and the labels drawn over
+  them;
+- the x and y axes (tick lines and text);
+- the projection pivot line and "Projection" text, and the hover line (`#vline`,
+  normally hidden).
+
+**Not recorded for the panels:** anything set by CSS classes, attributes outside the
+lists above (e.g. `stroke-dasharray`, `font-family`, `clip-path`), the panels' HTML
+(toggle buttons, the frequencies legend and hover info boxes), and tooltips.
+
+### Outside the snapshot
+
+- The map and measurements panels.
+- The legend.
+- The sidebar, header and footer, the narrative, and all other HTML.
+
+Cross-commit recordings also save a full-page screenshot, which shows all of these.
+The screenshots are only checked for being byte-identical, though, not used for
+pass/fail.
+
+### Notes
+
+Each result line shows `[panels entropy=yes|no frequencies=yes|no]`, so you can see
+whether a panel was actually exercised.
 
 `mumps` is the only test dataset with tip frequencies, so the frequencies scenarios use
 it. The map panel is never requested because it fetches map tiles over the network.
-
-Not covered: the map and measurements panels, the legend, and anything outside these
-SVGs.
 
 Because both sides come from the **same build**, this check catches incremental-vs-full
 discrepancies, not changes in output between two versions of the code. For that, see
@@ -119,7 +211,10 @@ screenshot paths. `--only` works when recording too.
   which code built it, so when recording, the build is stamped with its label
   (`dist/.render-equiv-build.json`) and rebuilt if the stamp doesn't match.
 
-Recording a label again overwrites its files. The full suite (the incremental checks)
+Recording a label again overwrites its files. Each recording stores its snapshot format
+(`SNAPSHOT_FORMAT` in `domSnapshot.mjs`, bumped whenever what's recorded changes).
+Recordings with different formats aren't compared: the scenario is reported as "not
+comparable" and you need to re-record the older one. The full suite (the incremental checks)
 also runs against the chosen code.
 
 ### Tolerance

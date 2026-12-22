@@ -12,6 +12,10 @@
  * attribute (style wins, per CSS precedence) and normalizing values so cosmetic
  * draw-vs-update differences (e.g. stroke-width "2" vs "2px") don't register.
  *
+ * Tree streams and grid (streamtree areas, connectors and labels; grid lines,
+ * grid/axis text and the temporal window) are recorded the same way as panels,
+ * per group, within each tree <svg>.
+ *
  * Panels (entropy, frequencies): their elements mostly have no stable ids, so
  * every element under the panel's <svg> is serialised to a record (its tag/class
  * ancestry plus geometry/colour/text attributes, numbers rounded to 0.1) and the
@@ -20,56 +24,107 @@
  */
 
 /**
- * Runs in the browser: serialise the entropy + frequencies panels.
+ * Runs in the browser: serialise the entropy + frequencies panels, and the tree's
+ * streams and grid (TREE_GROUPS), as lists of element records.
  * Passed directly to page.evaluate, so it must be self-contained (no closures).
  */
-function snapshotPanelsInPage() {
+function snapshotRecordsInPage() {
   const PANELS = { entropy: "#d3entropyParent", frequencies: "#d3frequenciesSVG" };
+  // Groups within each tree <svg>, keyed by the class name they're reported under.
+  // Groups may be absent (e.g. no streams) or, for #streams, duplicated after
+  // streams are turned off and on again; all matches are walked.
+  const TREES = ["#MainTree", "#SecondTree"];
+  //
+  // `skipInvisible`: leave out elements (and their descendants) whose own
+  // visibility is "hidden" or opacity is 0, so that only what's on screen is
+  // compared. The grid needs this: when the incremental path removes the grid
+  // (e.g. switching to unrooted) it hides the old elements rather than deleting
+  // them, and the date-filter shading rects keep stale geometry at opacity 0,
+  // while a full render has no such elements or attributes. To do the same for
+  // streams, set `skipInvisible: true` on `streams` / `streamLabels` (note that
+  // stream labels too small to show are drawn with visibility "hidden").
+  const TREE_GROUPS = {
+    streams: { selectors: ["#streams"], skipInvisible: false }, // g.streamGroup > g.connector > path.connectorPath, g.ripples > path.ripple
+    streamLabels: { selectors: ["#stream-labels"], skipInvisible: false }, // text.labelText
+    grid: { selectors: ["#majorGrid", "#minorGrid", "#temporalWindow"], skipInvisible: true },
+    gridText: { selectors: ["#gridText", "#axisText"], skipInvisible: true },
+  };
   const NUMERIC = ["x", "y", "x1", "x2", "y1", "y2", "cx", "cy", "r", "width", "height",
     "opacity", "fill-opacity", "stroke-width", "font-size"];
   const NUMERIC_STRINGS = ["d", "transform", "points"]; // round every number inside
-  const STRINGS = ["fill", "stroke", "visibility", "display", "text-anchor"];
+  const STRINGS = ["fill", "stroke", "visibility", "display", "text-anchor", "dominant-baseline"];
   const roundNums = (v) => String(v).replace(/-?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?/gi,
     (m) => String(Math.round(parseFloat(m) * 10) / 10));
   const raw = (el, name) => {
     const s = el.style ? el.style.getPropertyValue(name) : "";
     return s !== "" && s != null ? s : el.getAttribute(name) || "";
   };
-  const out = {};
+  const isInvisible = (el) => raw(el, "visibility") === "hidden" || parseFloat(raw(el, "opacity")) === 0;
+  /**
+   * Append a record for every descendant of `root` to `records`. With
+   * `skipInvisible`, invisible elements and their subtrees are left out.
+   */
+  const walk = (root, path, records, skipInvisible = false) => {
+    for (const child of root.children) {
+      if (skipInvisible && isInvisible(child)) continue;
+      const tag = child.tagName.toLowerCase();
+      const cls = (child.getAttribute("class") || "").trim();
+      const here = `${path}/${tag}${cls ? "." + cls.split(/\s+/).join(".") : ""}`;
+      const rec = { path: here };
+      if (child.id) rec.id = child.id;
+      for (const a of NUMERIC) { const v = raw(child, a); if (v !== "") rec[a] = roundNums(String(v).replace("px", "")); }
+      for (const a of NUMERIC_STRINGS) { const v = raw(child, a); if (v !== "") rec[a] = roundNums(v); }
+      for (const a of STRINGS) { const v = raw(child, a); if (v !== "") rec[a] = v; }
+      if (tag === "text") {
+        rec.text = child.textContent || "";
+      } else {
+        walk(child, here, records, skipInvisible);
+      }
+      records.push(JSON.stringify(rec));
+    }
+  };
+
+  const panels = {};
   for (const [name, sel] of Object.entries(PANELS)) {
     const svg = document.querySelector(sel);
-    if (!svg) { out[name] = null; continue; }
+    if (!svg) { panels[name] = null; continue; }
     const card = svg.closest('[id$="Card"]');
     const titleEl = card ? card.querySelector("#CardTitle") : null;
     const records = [];
-    const walk = (el, path) => {
-      for (const child of el.children) {
-        const tag = child.tagName.toLowerCase();
-        const cls = (child.getAttribute("class") || "").trim();
-        const here = `${path}/${tag}${cls ? "." + cls.split(/\s+/).join(".") : ""}`;
-        const rec = { path: here };
-        if (child.id) rec.id = child.id;
-        for (const a of NUMERIC) { const v = raw(child, a); if (v !== "") rec[a] = roundNums(String(v).replace("px", "")); }
-        for (const a of NUMERIC_STRINGS) { const v = raw(child, a); if (v !== "") rec[a] = roundNums(v); }
-        for (const a of STRINGS) { const v = raw(child, a); if (v !== "") rec[a] = v; }
-        if (tag === "text") {
-          rec.text = child.textContent || "";
-        } else {
-          walk(child, here);
-        }
-        records.push(JSON.stringify(rec));
-      }
-    };
-    walk(svg, "svg");
-    out[name] = {
+    walk(svg, "svg", records);
+    panels[name] = {
       title: titleEl ? titleEl.textContent || "" : "",
       width: raw(svg, "width"),
       height: raw(svg, "height"),
       records,
     };
   }
-  return out;
+
+  const treeGroups = {};
+  for (const [name, { selectors, skipInvisible }] of Object.entries(TREE_GROUPS)) {
+    const records = [];
+    for (const treeSel of TREES) {
+      const svg = document.querySelector(treeSel);
+      if (!svg) continue;
+      for (const groupSel of selectors) {
+        for (const g of svg.querySelectorAll(groupSel)) walk(g, `${treeSel}/${groupSel}`, records, skipInvisible);
+      }
+    }
+    treeGroups[name] = records;
+  }
+  return { panels, treeGroups };
 }
+
+/**
+ * Snapshot format. Bump when what's recorded changes, so cross-commit comparison
+ * can warn that two recordings aren't comparable.
+ * 1: tree elements + panels. 2: + tree streams and grid (treeGroups).
+ * 3: invisible grid elements are skipped.
+ */
+export const SNAPSHOT_FORMAT = 3;
+
+/** Tree groups recorded as element-record multisets (see snapshotRecordsInPage). */
+export const TREE_GROUP_NAMES = ["streams", "streamLabels", "grid", "gridText"];
 
 export const PANEL_NAMES = ["entropy", "frequencies"];
 
@@ -126,8 +181,8 @@ export async function snapshot(page) {
       branchLabels: textGroup("#branchLabels text.branchLabel"),
     };
   });
-  const panels = await page.evaluate(snapshotPanelsInPage);
-  return { ...tree, panels };
+  const { panels, treeGroups } = await page.evaluate(snapshotRecordsInPage);
+  return { ...tree, treeGroups, panels };
 }
 
 /** Known draw-vs-update inconsistencies to ignore (documented, not regressions). */
@@ -295,6 +350,13 @@ export function compare(ref, incr, { tolerance = 0 } = {}) {
     total += mismatches.length;
     for (const m of mismatches.slice(0, 2)) examples.push(m);
   }
+  for (const name of TREE_GROUP_NAMES) {
+    const { onlyRef, onlyIncr } = matchRecords(ref.treeGroups[name], incr.treeGroups[name], tolerance);
+    byClass[name] = { diffs: 0, onlyRef: onlyRef.length, onlyIncr: onlyIncr.length };
+    total += onlyRef.length + onlyIncr.length;
+    for (const rec of onlyRef.slice(0, 2)) examples.push({ cls: name, id: "(element)", prop: "only-in-ref", ref: truncate(rec), incr: null });
+    for (const rec of onlyIncr.slice(0, 2)) examples.push({ cls: name, id: "(element)", prop: "only-in-incr", ref: null, incr: truncate(rec) });
+  }
   const panels = {};
   for (const name of PANEL_NAMES) {
     const { status, diffs, only, examples: panelExamples } = diffPanel(name, ref.panels[name], incr.panels[name], tolerance);
@@ -316,6 +378,10 @@ export function countChanged(a, b) {
       if (!x || !y) { n++; continue; }
       if (Object.keys(x).some((k) => x[k] !== y[k])) n++;
     }
+  }
+  for (const name of TREE_GROUP_NAMES) {
+    const mx = multiset(a.treeGroups[name]), my = multiset(b.treeGroups[name]);
+    n += Math.max(multisetMinus(mx, my).length, multisetMinus(my, mx).length);
   }
   for (const name of PANEL_NAMES) {
     const x = a.panels[name], y = b.panels[name];
@@ -339,12 +405,13 @@ export async function signature(page) {
       .map((s) => document.querySelectorAll(s).length).join("/");
     return counts + "##" + t + "##" + b;
   });
-  const panels = await page.evaluate(snapshotPanelsInPage);
+  const { panels, treeGroups } = await page.evaluate(snapshotRecordsInPage);
   const panelSig = PANEL_NAMES.map((name) => {
     const p = panels[name];
     return p ? `${name}:${p.records.length}:${hash(p.title + "|" + p.records.join("\n"))}` : `${name}:absent`;
   }).join(",");
-  return treeSig + "##" + panelSig;
+  const groupSig = TREE_GROUP_NAMES.map((name) => `${name}:${treeGroups[name].length}:${hash(treeGroups[name].join("\n"))}`).join(",");
+  return treeSig + "##" + panelSig + "##" + groupSig;
 }
 
 /** Small non-cryptographic string hash (djb2) to keep signatures compact. */

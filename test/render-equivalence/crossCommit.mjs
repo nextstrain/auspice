@@ -17,7 +17,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { snapshot, compare } from "./domSnapshot.mjs";
+import { snapshot, compare, SNAPSHOT_FORMAT } from "./domSnapshot.mjs";
 import { newDeterministicContext, newDeterministicPage, DETERMINISM_META } from "./determinism.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -51,6 +51,7 @@ export async function recordScenario(browser, scn, target, { viewport, url, load
       label: target.label,
       commit: target.commit,
       url: url.replace(target.baseUrl, ""),
+      snapshotFormat: SNAPSHOT_FORMAT,
       viewport,
       ...DETERMINISM_META,
       pageErrors: errors,
@@ -107,6 +108,12 @@ export function compareCommits(argA, argB, { only = null } = {}) {
   for (const id of ids) {
     const a = JSON.parse(readFileSync(path.join(dirA, `${id}.json`), "utf8"));
     const b = JSON.parse(readFileSync(path.join(dirB, `${id}.json`), "utf8"));
+    const formatA = a.meta.snapshotFormat || 1, formatB = b.meta.snapshotFormat || 1;
+    if (formatA !== formatB) {
+      console.log(`  [FAIL] ${id.padEnd(34)} not comparable: snapshot format ${formatA} vs ${formatB}; re-record the older one`);
+      failures.push(id);
+      continue;
+    }
     const warnings = [];
     for (const k of ["url", "fixedTime", "randomSeed", "timezone", "locale"]) {
       if (a.meta[k] !== b.meta[k]) warnings.push(`${k} differs (${a.meta[k]} vs ${b.meta[k]})`);

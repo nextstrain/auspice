@@ -44,6 +44,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const VIEWPORT = { width: 1280, height: 2400 };
 
 /**
+ * The first rendered content of any panel: a tip, a stream (streamtrees draw
+ * streams instead of tips for the nodes they cover) or an entropy bar. Which one
+ * appears depends on the dataset and the `d` param (e.g. `d=entropy` has no tree).
+ */
+const FIRST_CONTENT = "circle.tip, path.ripple, #d3entropyParent rect.bar";
+
+/**
  * Panels whose data arrives separately (tip-frequencies sidecar) or is computed
  * lazily (entropy) may not have drawn by the time the tree has. Wait until any
  * rendered panel has content. Soft: on timeout we carry on and let the comparison
@@ -52,6 +59,9 @@ const VIEWPORT = { width: 1280, height: 2400 };
 async function waitForPanels(page, timeout = 15000) {
   try {
     await page.waitForFunction(() => {
+      // FIRST_CONTENT may have been another panel; make sure the tree has drawn too.
+      const tree = document.querySelector("#MainTree");
+      if (tree && !tree.querySelector("circle.tip, path.ripple")) return false;
       const entropy = document.querySelector("#d3entropyParent");
       if (entropy) {
         if (entropy.querySelector("rect.loading")) return false;
@@ -106,7 +116,7 @@ async function settle(page, { min = 700, max = 30000, interval = 250 } = {}) {
 
 async function loadFull(page, url, loadTimeout) {
   await page.goto(url, { waitUntil: "commit", timeout: loadTimeout });
-  await page.locator("circle.tip").first().waitFor({ state: "attached", timeout: loadTimeout });
+  await page.locator(FIRST_CONTENT).first().waitFor({ state: "attached", timeout: loadTimeout });
   await waitForPanels(page);
   await settle(page, { max: loadTimeout });
 }
