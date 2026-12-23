@@ -127,10 +127,12 @@ export const updateBranchLabels = function updateBranchLabels(dt) {
   );
   const labelSize = branchLabelSize(this.params.branchLabelKey);
   const fontWeight = branchLabelFontWeight(this.params.branchLabelKey);
+  const xPad = this.params.orientation[0] > 0 ? -5 : 5;
   const sel = this.groups.branchLabels.selectAll(".branchLabel");
+  if (!dt) sel.interrupt();
   const target = dt ? sel.transition().duration(dt) : sel;
   target
-    .attr("x", (d) => d.xTip - 5)
+    .attr("x", (d) => d.xTip + xPad)
     .attr("y", (d) => d.yTip - this.params.branchLabelPadY)
     .style("visibility", visibility)
     .style("font-weight", fontWeight)

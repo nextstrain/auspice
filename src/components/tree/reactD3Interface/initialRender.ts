@@ -15,6 +15,8 @@ export const renderTree = (
   props: TreeComponentProps,
 ): void => {
   const ref = main ? that.domRefs.mainTree : that.domRefs.secondTree;
+  const bgRef = main ? that.domRefs.mainTreeBg : that.domRefs.secondTreeBg;
+  const canvasRef = main ? that.domRefs.mainTreeCanvas : that.domRefs.secondTreeCanvas;
   const treeState = main ? props.tree : props.treeToo;
   if (!treeState.loaded) {
     console.warn("can't run renderTree (not loaded)");
@@ -29,6 +31,8 @@ export const renderTree = (
 
   phylotree.render({
     svg: select(ref),
+    bgSvg: bgRef ? select(bgRef) : undefined,
+    canvas: canvasRef,
     layout: props.layout,
     distance: props.distanceMeasure,
     focus: props.focus,
