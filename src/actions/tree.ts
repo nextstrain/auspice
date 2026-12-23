@@ -63,7 +63,10 @@ export const applyInViewNodesToTree = (
         for (const child of node.children) _markChildrenInView(child);
       }
     };
-    const startingNode = tree.nodes[validIdxRoot].hasChildren ? tree.nodes[validIdxRoot] : tree.nodes[validIdxRoot].parent;
+    const rootNode = tree.nodes[validIdxRoot];
+    // A terminal node uses its parent, except for a subtree with n=1 tips (whose parent is the synthetic
+    // `__ROOT` node, which would cover every subtree) - as in the shell branch above.
+    const startingNode = (rootNode.hasChildren || rootNode.parent.arrayIdx===0) ? rootNode : rootNode.parent;
     _markChildrenInView(startingNode);
   }
 
