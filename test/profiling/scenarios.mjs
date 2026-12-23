@@ -117,6 +117,19 @@ export const scenarios = [
     loadTimeoutMs: 180000,
     settleAfterMs: 1200,
   },
+
+  // --- streamtrees on big (spike) tree ---
+  {
+    id: "spike-streamtree",
+    dataset: SPIKE,
+    params: { d: "tree", streamLabel: "emerging_lineage" },
+    steps: [],
+    repeat: 2,
+    warmup: 1,
+    loadTimeoutMs: 180000,
+    settleAfterMs: 1500,
+  },
+  
 ];
 
 /** Build a dataset URL path + query string from a scenario. */

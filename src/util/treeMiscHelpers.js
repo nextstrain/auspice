@@ -1,4 +1,5 @@
 import { isValueValid, strainSymbol } from "./globals";
+import { timerStart, timerEnd } from "./perf";
 
 /* --- TO IMPROVE -----
 These "getter" functions for node-related data require knowledge of
@@ -116,6 +117,7 @@ function validateUrl(url) {
  * Note 2: Basal states are included in the returned value.
  */
 export function collectGenotypeStates(nodes) {
+  timerStart("collectGenotypeStates");
   const observedStates = new Set();
   nodes.forEach((n) => {
     if (n.branch_attrs && n.branch_attrs.mutations && Object.keys(n.branch_attrs.mutations).length) {
@@ -128,6 +130,7 @@ export function collectGenotypeStates(nodes) {
       });
     }
   });
+  timerEnd("collectGenotypeStates");
   return observedStates;
 }
 

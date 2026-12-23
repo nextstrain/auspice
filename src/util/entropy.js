@@ -1,4 +1,5 @@
 import { genotypeColors, NODE_VISIBLE, nucleotide_gene } from "./globals";
+import { timerStart, timerEnd } from "./perf";
 
 /**
  * Get mutations on node. Returns false if mutations not set.
@@ -149,9 +150,12 @@ const calcEntropy = (nodes, visibility, selectedCds) => {
 * TODO: this algorithm can be much improved, and the data structures returned improved also
 */
 export const calcEntropyInView = (nodes, visibility, selectedCds, showCounts) => {
-  return showCounts ?
+  timerStart("calcEntropyInView");
+  const result = showCounts ?
     calcMutationCounts(nodes, visibility, selectedCds) :
     calcEntropy(nodes, visibility, selectedCds);
+  timerEnd("calcEntropyInView");
+  return result;
 };
 
 /**

@@ -11,6 +11,9 @@
  *     --only a,b,c            run only these scenario ids
  *     --baseline <file>       diff results against a prior baseline JSON
  *     --out <dir>             output dir (default test/profiling/baselines)
+ *     --compare <before> <after>
+ *                             don't profile: print the report for <after> with
+ *                             deltas against <before> (two baseline JSONs)
  */
 
 import { chromium } from "playwright";
@@ -21,12 +24,13 @@ import { ensureTimingBuild, startServer, stopServer, ROOT } from "./buildAndServ
 import { scenarios as ALL_SCENARIOS } from "./scenarios.mjs";
 import { runScenarioTrial } from "./driveScenario.mjs";
 import { aggregate } from "./aggregate.mjs";
-import { writeBaselineJson, writeRankedMarkdown, loadBaseline } from "./report.mjs";
+import { writeBaselineJson, writeRankedMarkdown, loadBaseline, buildRankedReport } from "./report.mjs";
+import { existsSync, readFileSync } from "node:fs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 function parseFlags(argv) {
-  const flags = { build: false, throttle: 1, only: null, baseline: null, out: path.join(HERE, "baselines") };
+  const flags = { build: false, throttle: 1, only: null, baseline: null, compare: null, out: path.join(HERE, "baselines") };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--build") flags.build = true;
@@ -34,6 +38,14 @@ function parseFlags(argv) {
     else if (a === "--only") flags.only = argv[++i].split(",").map((s) => s.trim());
     else if (a === "--baseline") flags.baseline = argv[++i];
     else if (a === "--out") flags.out = path.resolve(argv[++i]);
+    else if (a === "--compare") {
+      const before = argv[++i];
+      const after = argv[++i];
+      if (!before || !after || before.startsWith("--") || after.startsWith("--")) {
+        throw new Error("--compare takes two baseline JSON paths: --compare <before.json> <after.json>");
+      }
+      flags.compare = { before, after };
+    }
   }
   return flags;
 }
@@ -45,8 +57,28 @@ function gitInfo() {
   return { gitSha: run("git rev-parse --short HEAD"), gitBranch: run("git rev-parse --abbrev-ref HEAD") };
 }
 
+/** --compare mode: no build/serve/browser, just diff two existing baseline JSONs. */
+function compareBaselines({ before, after }) {
+  for (const f of [before, after]) {
+    if (!existsSync(f)) throw new Error(`--compare: file not found: ${f}`);
+  }
+  const baseline = loadBaseline(before);
+  if (!baseline) throw new Error(`--compare: could not parse baseline JSON: ${before}`);
+  let current;
+  try {
+    current = JSON.parse(readFileSync(after, "utf8"));
+  } catch (e) {
+    throw new Error(`--compare: could not parse baseline JSON: ${after} (${e.message})`);
+  }
+  console.log(buildRankedReport(current.rows || [], current.meta || {}, baseline));
+}
+
 async function main() {
   const flags = parseFlags(process.argv.slice(2));
+  if (flags.compare) {
+    compareBaselines(flags.compare);
+    return;
+  }
   const scenarioList = flags.only
     ? ALL_SCENARIOS.filter((s) => flags.only.includes(s.id))
     : ALL_SCENARIOS;

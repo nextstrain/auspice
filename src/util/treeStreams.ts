@@ -2,6 +2,7 @@ import { ReduxNode, StreamDimensions, Visibility, Streams, sigma, weightToDispla
   colorBySymbol, streamLabelSymbol } from "../reducers/tree/types";
 import { getTraitFromNode, getDivFromNode } from "./treeMiscHelpers"
 import { NODE_VISIBLE } from "./globals";
+import { timerStart, timerEnd } from "./perf";
 import type { Distance } from "../components/tree/phyloTree/types";
 import pdf from '@stdlib/stats-base-dists-normal-pdf';
 
@@ -89,6 +90,7 @@ export function processStreams(
   colorScale,
   { skipPivots=false, skipCategories=false }: {skipPivots?: boolean, skipCategories?: boolean} = {},
 ):void {
+  timerStart("processStreams");
   /* Streams only understand the num_date / div axes (that's all their precomputed `domains`
    * cover). Other distance measures (e.g. mutation counts) aren't supported here yet, so we
    * fall back to divergence - the natural analog for a cumulative count axis. */
@@ -190,6 +192,7 @@ export function processStreams(
     startNode.streamDimensions = dimensions;
     startNode.streamNodeCounts = {total: streamNodeCountsTotal, visible: streamNodeCountsVisible};
   }
+  timerEnd("processStreams");
 }
 
 

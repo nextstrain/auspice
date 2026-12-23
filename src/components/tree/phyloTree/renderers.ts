@@ -548,6 +548,7 @@ export interface LabelDatum {
 }
 
 export function drawStreams(this: PhyloTreeType): void {
+  timerStart("phyloTree.drawStreams");
   /* stream order is reversed so that stream connectors are correctly layered behind their parent streams */
   const streamsToDraw = this.params.showStreamTrees ? Object.keys(this.streams).reverse() : [];
 
@@ -564,6 +565,7 @@ export function drawStreams(this: PhyloTreeType): void {
   }
 
   if (!streamsToDraw.length) {
+    timerEnd("phyloTree.drawStreams");
     return;
   }
 
@@ -776,6 +778,7 @@ export function drawStreams(this: PhyloTreeType): void {
           return exit.remove();
         },
       );
+  timerEnd("phyloTree.drawStreams");
 }
 
 function _tallestPivot(node: PhyloNode): [number, number] {

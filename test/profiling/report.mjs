@@ -74,6 +74,97 @@ function table(rows, baseline) {
   return lines.join("\n");
 }
 
+/* --- Comparison (before vs after) sections ------------------------------ */
+
+const DELTA_TOP_N = 10;
+const DELTA_MIN_MS = 10; // ignore changes smaller than this (absolute median delta)
+
+/** Join current rows with the baseline: one entry per row present in both. */
+function computeDeltas(rows, baseline) {
+  const deltas = [];
+  for (const r of rows) {
+    const base = baseline.map.get(rowKey(r));
+    if (!base) continue;
+    const d = r.median - base.median;
+    const pct = base.median ? (d / base.median) * 100 : null; // null: undefined % change
+    deltas.push({ row: r, before: base.median, after: r.median, d, pct });
+  }
+  return deltas;
+}
+
+/**
+ * Pick the top-N deltas in one direction, ranked by `metric` ("d" or "pct").
+ * Changes under DELTA_MIN_MS are dropped. Each span name appears at most once:
+ * in the scenario/marker where its |metric| is largest.
+ */
+function topDeltas(deltas, metric, direction) {
+  const candidates = deltas.filter((x) =>
+    x[metric] !== null &&
+    Math.abs(x.d) >= DELTA_MIN_MS &&
+    (direction === "reduction" ? x.d < 0 : x.d > 0)
+  );
+  candidates.sort((a, b) => Math.abs(b[metric]) - Math.abs(a[metric]));
+  const seen = new Set();
+  const out = [];
+  for (const x of candidates) {
+    if (seen.has(x.row.name)) continue;
+    seen.add(x.row.name);
+    out.push(x);
+    if (out.length >= DELTA_TOP_N) break;
+  }
+  return out;
+}
+
+function deltaTable(entries) {
+  if (!entries.length) return "(none)";
+  const cols = [
+    ["span", 26, false],
+    ["scenario", 22, false],
+    ["marker", 18, false],
+    ["before", 8, true],
+    ["after", 8, true],
+    ["Δ ms", 8, true],
+    ["Δ %", 8, true],
+  ];
+  const header = cols.map(([h, w, right]) => (right ? padL(h, w) : pad(h, w))).join("  ");
+  const lines = [header, "-".repeat(header.length)];
+  for (const x of entries) {
+    const sign = x.d > 0 ? "+" : "";
+    lines.push([
+      pad(x.row.name, 26),
+      pad(x.row.scenario, 22),
+      pad(x.row.marker, 18),
+      padL(ms(x.before), 8),
+      padL(ms(x.after), 8),
+      padL(`${sign}${ms(x.d)}`, 8),
+      padL(x.pct === null ? "—" : `${sign}${x.pct.toFixed(0)}%`, 8),
+    ].join("  "));
+  }
+  return lines.join("\n");
+}
+
+function comparisonSections(rows, baseline) {
+  const deltas = computeDeltas(rows, baseline);
+  const sections = [
+    ["Largest reductions in median (ms)", topDeltas(deltas, "d", "reduction")],
+    ["Largest increases in median (ms)", topDeltas(deltas, "d", "increase")],
+    ["Largest reductions in median (%)", topDeltas(deltas, "pct", "reduction")],
+    ["Largest increases in median (%)", topDeltas(deltas, "pct", "increase")],
+  ];
+  const out = [];
+  out.push(`_Top ${DELTA_TOP_N} per section; changes < ${DELTA_MIN_MS}ms omitted; each span listed once (in the scenario with the largest change)._`);
+  out.push("");
+  for (const [title, entries] of sections) {
+    out.push(`## ${title}`);
+    out.push("");
+    out.push("```");
+    out.push(deltaTable(entries));
+    out.push("```");
+    out.push("");
+  }
+  return out;
+}
+
 export function buildRankedReport(rows, meta, baseline) {
   const byMedian = [...rows].sort((a, b) => b.median - a.median);
   const byTotal = [...rows].sort((a, b) => b.total - a.total);
@@ -87,6 +178,7 @@ export function buildRankedReport(rows, meta, baseline) {
   out.push(`- scenarios: ${meta.scenarioIds.join(", ")}`);
   if (baseline) out.push(`- Δ vs baseline: ${baseline.meta?.gitSha} @ ${baseline.meta?.date}`);
   out.push("");
+  if (baseline) out.push(...comparisonSections(rows, baseline));
   out.push(`## Top 15 hotspots by per-call median (ms)`);
   out.push("");
   out.push("```");
