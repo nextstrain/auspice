@@ -28,9 +28,15 @@ import 'typeface-lato';
 
 /* set up non-redux state storage for the animation - use this conservitavely! */
 if (!window.NEXTSTRAIN) {window.NEXTSTRAIN = {};}
-/* Capture ?renderer=svg before changeURL middleware normalizes the query string */
-if (typeof window !== "undefined" && window.location && window.location.search.indexOf("renderer=svg") !== -1) {
-  window.__AUSPICE_RENDERER__ = "svg";
+/* Capture ?renderer=svg|webgl at page load. The value is kept for the life of the page
+ * (and re-added to the URL by the changeURL middleware, which otherwise drops unknown keys). */
+{
+  const renderer = new URLSearchParams(window.location.search).get("renderer");
+  if (renderer === "svg" || renderer === "webgl") {
+    window.__AUSPICE_RENDERER__ = renderer;
+  } else if (renderer !== null) {
+    console.warn(`Ignoring unknown URL query renderer=${renderer} (expected "svg" or "webgl")`);
+  }
 }
 
 /* service worker */

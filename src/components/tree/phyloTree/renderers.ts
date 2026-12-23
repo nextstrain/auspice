@@ -18,19 +18,31 @@ function attachTreeRef(svgNode: any, tree: PhyloTreeType | undefined): void {
   }
 }
 
+/**
+ * Decide between WebGL2 and SVG tree rendering. The `?renderer=svg|webgl` URL query
+ * (captured into `window.__AUSPICE_RENDERER__` at page load, see src/index.js) overrides
+ * the default, which is WebGL2 whenever the browser supports it.
+ */
 function shouldUseWebGL(canvas?: HTMLCanvasElement | null): boolean {
-  if (!canvas) return false;
-  if (typeof window !== "undefined") {
-    const win: any = window;
-    if (win.__AUSPICE_RENDERER__ === "svg") return false;
-    try {
-      const search = window.location && window.location.search;
-      if (search && search.indexOf("renderer=svg") !== -1) return false;
-    } catch (_e) {
-      // ignore
-    }
+  const win: any = typeof window !== "undefined" ? window : {};
+  const requested: string | undefined = win.__AUSPICE_RENDERER__;
+  let useWebGL: boolean;
+  let reason: string;
+  if (requested === "svg") {
+    useWebGL = false;
+    reason = "forced via URL query renderer=svg";
+  } else if (!canvas || !WebGLTreeRenderer.isSupported(canvas)) {
+    useWebGL = false;
+    reason = requested === "webgl" ?
+      "URL query requested renderer=webgl but WebGL2 is unavailable" :
+      "WebGL2 unavailable";
+  } else {
+    useWebGL = true;
+    reason = requested === "webgl" ? "forced via URL query renderer=webgl" : "default";
   }
-  return WebGLTreeRenderer.isSupported(canvas);
+  // eslint-disable-next-line no-console
+  console.log(`Tree rendering via ${useWebGL ? "WebGL2" : "SVG"} (${reason})`);
+  return useWebGL;
 }
 
 function setBoundDatum(el: any, d: PhyloNode): void {

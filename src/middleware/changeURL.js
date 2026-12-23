@@ -339,6 +339,9 @@ export const changeURLMiddleware = (store) => (next) => (action) => {
   if (state.narrative.display) {
     Object.keys(query).filter((q) => q!=='n').forEach((k) => delete query[k]);
   }
+  /* ?renderer=svg|webgl isn't part of redux state, so many actions above rebuild the
+  query without it. Re-add the value captured at page load (see src/index.js) */
+  if (window.__AUSPICE_RENDERER__) query.renderer = window.__AUSPICE_RENDERER__;
   let search = queryString.stringify(query).replace(/%2C/g, ',').replace(/%2F/g, '/').replace(/%3A/g, ':');
   if (search) {search = "?" + search;}
   if (!pathname.startsWith("/")) {pathname = "/" + pathname;}
