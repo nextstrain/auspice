@@ -358,7 +358,6 @@ export const addGrid = function addGrid() {
         .style("stroke-width", this.params.majorGridWidth);
   // add minor grid to SVG
   this.groups.minorGrid.selectAll("*").remove();
-  this.svg.selectAll(".minorGrid").remove();
   this.groups.minorGrid
     .selectAll('.minorGrid')
     .data(minorGridPoints)
@@ -372,7 +371,6 @@ export const addGrid = function addGrid() {
         .style("stroke-width", this.params.minorGridWidth);
   /* draw the text labels for majorGridPoints */
   this.groups.gridText.selectAll("*").remove();
-  this.svg.selectAll(".gridText").remove();
   this.groups.gridText
     .selectAll('.gridText')
     .data(majorGridPoints)
@@ -390,7 +388,6 @@ export const addGrid = function addGrid() {
 
   /* add axis labels */
   this.groups.axisText.selectAll("*").remove();
-  this.svg.selectAll(".axisText").remove();
   let yAxisLabel, xAxisLabel; // not all views define axes labels. `undefined` => don't draw.
 
   /** Return the axis label for a given distance measure */

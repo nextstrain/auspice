@@ -68,6 +68,14 @@ const getVisibleNodesPerLocation = (nodes, visibility, geoResolution) => {
   return [locationToVisibleNodes, maxDemeCount];
 };
 
+const buildLegendValueToArcIdx = (legendValues) => {
+  const map = new Map();
+  for (let i = 0; i < legendValues.length; i++) {
+    map.set(legendValues[i], i);
+  }
+  return map;
+};
+
 /**
  * Either create arcs for the current `visibleNodes`, in the order of the legendValues, or update the arcs
  * (by updating we mean changing the arc start/end angles)
@@ -76,48 +84,50 @@ const getVisibleNodesPerLocation = (nodes, visibility, geoResolution) => {
  * @param {string} colorBy current color by
  * @param {array} nodeColors Array of colors for all nodes (not in correspondence with `visibleNodes`)
  * @param {array} currentArcs only used if updating. Array of current arcs.
+ * @param {Map} [legendValueToArcIdx] precomputed lookup map from legend value to arc index
  * @returns {array} arcs for display
  */
-const createOrUpdateArcs = (visibleNodes, legendValues, colorBy, nodeColors, currentArcs=undefined) => {
+const createOrUpdateArcs = (visibleNodes, legendValues, colorBy, nodeColors, currentArcs=undefined, legendValueToArcIdx=undefined) => {
   const colorByIsGenotype = isColorByGenotype(colorBy);
-  const legendValueToArcIdx = {};
+  const idxMap = legendValueToArcIdx || buildLegendValueToArcIdx(legendValues);
   const undefinedArcIdx = legendValues.length; /* the arc which is grey to represent undefined values on tips */
   let arcs;
   if (currentArcs) {
     /* updating arcs -- reset `_count` */
     arcs = currentArcs;
-    legendValues.forEach((v, i) => {
-      legendValueToArcIdx[v] = i;
+    for (let i = 0; i <= undefinedArcIdx; i++) {
       arcs[i]._count = 0;
-    });
-    arcs[undefinedArcIdx]._count = 0;
+    }
   } else {
     /* creating arcs */
-    arcs = legendValues.map((v, i) => {
-      legendValueToArcIdx[v] = i;
-      return {innerRadius: 0, _count: 0, name: v};
-    });
-    arcs.push({innerRadius: 0, _count: 0, name: "unknown"}); // for the undefined arc
+    arcs = new Array(undefinedArcIdx + 1);
+    for (let i = 0; i < undefinedArcIdx; i++) {
+      arcs[i] = {innerRadius: 0, _count: 0, name: legendValues[i]};
+    }
+    arcs[undefinedArcIdx] = {innerRadius: 0, _count: 0, name: "unknown"}; // for the undefined arc
   }
   /* traverse visible nodes (for this location) to get numbers for each arc (i.e. each slice in the pie) */
-  visibleNodes.forEach((n) => {
-    const colorByValue = colorByIsGenotype ? n.currentGt: getTraitFromNode(n, colorBy);
-    let arcIdx = legendValueToArcIdx[colorByValue];
+  for (let i = 0; i < visibleNodes.length; i++) {
+    const n = visibleNodes[i];
+    const colorByValue = colorByIsGenotype ? n.currentGt : getTraitFromNode(n, colorBy);
+    let arcIdx = idxMap.get(colorByValue);
     if (arcIdx === undefined) arcIdx = undefinedArcIdx;
     arcs[arcIdx]._count++;
-    if (!arcs[arcIdx].color) arcs[arcIdx].color=nodeColors[n.arrayIdx];
-  });
+    if (!arcs[arcIdx].color) arcs[arcIdx].color = nodeColors[n.arrayIdx];
+  }
   /* turn counts into arc angles (radians) */
   let startAngle = 0;
-  arcs.forEach((a) => {
+  const angleScale = visibleNodes.length > 0 ? (2 * Math.PI) / visibleNodes.length : 0;
+  for (let i = 0; i < arcs.length; i++) {
+    const a = arcs[i];
     a.startAngle = startAngle;
-    startAngle += 2*Math.PI*a._count/visibleNodes.length;
+    startAngle += angleScale * a._count;
     a.endAngle = startAngle;
     if (a.startAngle === a.endAngle) {
       // this prevents drawing a 'line' for 'empty' slices
       a.color = "";
     }
-  });
+  }
   return arcs;
 };
 
@@ -129,7 +139,8 @@ const setupDemeData = (nodes, visibility, geoResolution, nodeColors, triplicate,
 
   const [locationToVisibleNodes, maxDemeCount] = getVisibleNodesPerLocation(nodes, visibility, geoResolution);
   const offsets = triplicate ? [-360, 0, 360] : [0];
-  const demeToLatLongs = metadata.geoResolutions.filter((x) => x.key === geoResolution)[0].demes;
+  const demeToLatLongs = metadata.geoResolutions.find((x) => x.key === geoResolution).demes;
+  const legendValueToArcIdx = pieChart ? buildLegendValueToArcIdx(legendValues) : null;
 
   let index = 0;
   offsets.forEach((OFFSET) => {
@@ -168,7 +179,7 @@ const setupDemeData = (nodes, visibility, geoResolution, nodeColors, triplicate,
 
         if (pieChart) {
           /* create the arcs for the pie chart. NB `demeDataIdx` is the index of the deme in `demeData` where this will be inserted */
-          deme.arcs = createOrUpdateArcs(visibleNodes, legendValues, colorBy, nodeColors);
+          deme.arcs = createOrUpdateArcs(visibleNodes, legendValues, colorBy, nodeColors, undefined, legendValueToArcIdx);
           /* create back links between the arcs & which index of `demeData` they (will be) stored at */
           const demeDataIdx = demeData.length;
           deme.arcs.forEach((a) => {a.demeDataIdx = demeDataIdx;});
@@ -207,8 +218,9 @@ const constructBcurve = (
 const maybeConstructTransmissionEvent = (
   node,
   child,
-  geoResolutions,
-  geoResolution,
+  demeToLatLongs,
+  nodeLocation,
+  childLocation,
   nodeColors,
   visibility,
   map,
@@ -219,21 +231,19 @@ const maybeConstructTransmissionEvent = (
 ) => {
   let latOrig, longOrig, latDest, longDest;
   let transmission;
-  /* checking metadata for lat longs name match - ie., does the metadata list a latlong for Thailand? */
-  const nodeLocation = getTraitFromNode(node, geoResolution); //  we're looking this up in the metadata lookup table
-  const childLocation = getTraitFromNode(child, geoResolution);
-  const demeToLatLongs = geoResolutions.filter((x) => x.key === geoResolution)[0].demes;
 
-  try {
-    latOrig = demeToLatLongs[nodeLocation].latitude;
-    longOrig = demeToLatLongs[nodeLocation].longitude;
-  } catch (_err) {
+  const origLL = demeToLatLongs[nodeLocation];
+  if (origLL) {
+    latOrig = origLL.latitude;
+    longOrig = origLL.longitude;
+  } else {
     demesMissingLatLongs.add(nodeLocation);
   }
-  try {
-    latDest = demeToLatLongs[childLocation].latitude;
-    longDest = demeToLatLongs[childLocation].longitude;
-  } catch (_err) {
+  const destLL = demeToLatLongs[childLocation];
+  if (destLL) {
+    latDest = destLL.latitude;
+    longDest = destLL.longitude;
+  } else {
     demesMissingLatLongs.add(childLocation);
   }
 
@@ -250,16 +260,16 @@ const maybeConstructTransmissionEvent = (
     const Bcurve = constructBcurve(validLatLongPair[0], validLatLongPair[1], extend);
 
     /* set up interpolator with origin and destination numdates */
-    const interpolator = interpolateNumber(getTraitFromNode(node, "num_date"), getTraitFromNode(child, "num_date"));
+    const originNumDate = getTraitFromNode(node, "num_date");
+    const destinationNumDate = getTraitFromNode(child, "num_date");
+    const interpolator = interpolateNumber(originNumDate, destinationNumDate);
 
     /* make a Bdates array as long as Bcurve */
-    const Bdates = [];
-    Bcurve.forEach((d, i) => {
-      /* fill it with interpolated dates */
-      Bdates.push(
-        interpolator(i / (Bcurve.length - 1)) /* ie., 5 / 15ths of the way through = 2016.3243 */
-      );
-    });
+    const Bdates = new Array(Bcurve.length);
+    const denom = Bcurve.length - 1;
+    for (let i = 0; i < Bcurve.length; i++) {
+      Bdates[i] = interpolator(i / denom);
+    }
 
     /* build up transmissions object */
     transmission = {
@@ -268,16 +278,16 @@ const maybeConstructTransmissionEvent = (
       destinationNode: child,
       bezierCurve: Bcurve,
       bezierDates: Bdates,
-      originName: getTraitFromNode(node, geoResolution),
-      destinationName: getTraitFromNode(child, geoResolution),
+      originName: nodeLocation,
+      destinationName: childLocation,
       originCoords: validLatLongPair[0], // after interchange
       destinationCoords: validLatLongPair[1], // after interchange
       originLatitude: latOrig, // raw latitude value
       destinationLatitude: latDest, // raw latitude value
       originLongitude: longOrig + offsetOrig, // raw longitude value
       destinationLongitude: longDest + offsetDest, // raw longitude value
-      originNumDate: getTraitFromNode(node, "num_date"),
-      destinationNumDate: getTraitFromNode(child, "num_date"),
+      originNumDate,
+      destinationNumDate,
       color: nodeColors[node.arrayIdx],
       visible: visibility[child.arrayIdx] !== NODE_NOT_VISIBLE ? "visible" : "hidden", // transmission visible if child is visible
       extend: extend
@@ -289,8 +299,9 @@ const maybeConstructTransmissionEvent = (
 const maybeGetClosestTransmissionEvent = (
   node,
   child,
-  metadataGeoLookupTable,
-  geoResolution,
+  demeToLatLongs,
+  nodeLocation,
+  childLocation,
   nodeColors,
   visibility,
   map,
@@ -305,8 +316,9 @@ const maybeGetClosestTransmissionEvent = (
     const t = maybeConstructTransmissionEvent(
       node,
       child,
-      metadataGeoLookupTable,
-      geoResolution,
+      demeToLatLongs,
+      nodeLocation,
+      childLocation,
       nodeColors,
       visibility,
       map,
@@ -345,7 +357,8 @@ const setupTransmissionData = (
   const transmissionData = []; /* edges, animation paths */
   const transmissionIndices = {}; /* map of transmission id to array of indices */
   const demesMissingLatLongs = new Set();
-  const demeToDemeCounts = {};
+  const demeToDemeCounts = new Map();
+  const demeToLatLongs = metadata.geoResolutions.find((x) => x.key === geoResolution).demes;
   nodes.forEach((n) => {
     const nodeDeme = getTraitFromNode(n, geoResolution);
     if (n.children) {
@@ -353,19 +366,17 @@ const setupTransmissionData = (
         const childDeme = getTraitFromNode(child, geoResolution);
         if (nodeDeme && childDeme && nodeDeme !== childDeme) {
           // record transmission event
-          if ([nodeDeme, childDeme] in demeToDemeCounts) {
-            demeToDemeCounts[[nodeDeme, childDeme]] += 1;
-          } else {
-            demeToDemeCounts[[nodeDeme, childDeme]] = 1;
-          }
-          const extend = demeToDemeCounts[[nodeDeme, childDeme]];
+          const pairKey = `${nodeDeme}\0${childDeme}`;
+          const extend = (demeToDemeCounts.get(pairKey) || 0) + 1;
+          demeToDemeCounts.set(pairKey, extend);
           // offset is applied to transmission origin
           offsets.forEach((offsetOrig) => {
             const t = maybeGetClosestTransmissionEvent(
               n,
               child,
-              metadata.geoResolutions,
-              geoResolution,
+              demeToLatLongs,
+              nodeDeme,
+              childDeme,
               nodeColors,
               visibility,
               map,
@@ -469,6 +480,7 @@ const updateDemeDataColAndVis = (demeData, demeIndices, nodes, visibility, geoRe
   const demeDataCopy = demeData.slice();
 
   const [locationToVisibleNodes, maxDemeCount] = getVisibleNodesPerLocation(nodes, visibility, geoResolution);
+  const legendValueToArcIdx = pieChart ? buildLegendValueToArcIdx(legendValues) : null;
 
   // update demeData, for each deme, update all elements via demeIndices lookup
   for (const [location, visibleNodes] of Object.entries(locationToVisibleNodes)) {
@@ -478,7 +490,7 @@ const updateDemeDataColAndVis = (demeData, demeIndices, nodes, visibility, geoRe
         demeDataCopy[index].count = visibleNodes.length;
         if (pieChart) {
           /* update the arcs */
-          demeDataCopy[index].arcs = createOrUpdateArcs(visibleNodes, legendValues, colorBy, nodeColors, demeDataCopy[index].arcs);
+          demeDataCopy[index].arcs = createOrUpdateArcs(visibleNodes, legendValues, colorBy, nodeColors, demeDataCopy[index].arcs, legendValueToArcIdx);
         } else {
           /* circle demes just require a colour update */
           demeDataCopy[index].color = getAverageColorFromNodes(visibleNodes, nodeColors);

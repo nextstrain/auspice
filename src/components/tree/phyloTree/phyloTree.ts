@@ -91,6 +91,7 @@ PhyloTree.prototype.unrootedLayout = layouts.unrootedLayout;
 PhyloTree.prototype.radialLayout = layouts.radialLayout;
 PhyloTree.prototype.setScales = layouts.setScales;
 PhyloTree.prototype.mapToScreen = layouts.mapToScreen;
+PhyloTree.prototype.updateBranchStemsForUpdated = layouts.updateBranchStemsForUpdated;
 PhyloTree.prototype.mapStreamsToScreen = layouts.mapStreamsToScreen;
 PhyloTree.prototype.calculateRegression = regression.calculateRegression;
 

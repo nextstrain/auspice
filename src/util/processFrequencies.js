@@ -47,21 +47,9 @@ const assignCategory = (colorScale, categories, node, colorBy, isGenotype) => {
 };
 
 // Returns a boolean specifying if frequencies are allowed to be normalized
-// Only normalize if minimum frequency is above 0.1%
-export const checkIfNormalizableFromRawData = (data, pivots, nodes, visibility) => {
-  const pivotsLen = pivots.length;
-  const pivotTotals = new Array(pivotsLen).fill(0);
-  data.forEach((d) => {
-    if (visibility[d.idx] === NODE_VISIBLE) {
-      for (let i = 0; i < pivotsLen; i++) {
-        pivotTotals[i] += d.values[i];
-      }
-    }
-  });
-  // const minFrequency = Math.min(...pivotTotals);
-  const allowNormalization = true;
-  return allowNormalization;
-};
+// Currently normalization is unconditionally allowed (the previous pivot-total threshold
+// check was commented out), so avoid an O(tips * pivots) loop whose result is discarded.
+export const checkIfNormalizableFromRawData = () => true;
 
 export const computeMatrixFromRawData = (
   data,
@@ -86,32 +74,28 @@ export const computeMatrixFromRawData = (
   });
   matrix.set(unassigned_label, new Array(pivotsLen).fill(0)); // Will be removed later if no nodes assigned.
 
-  // let debugTipsSeen = 0;
   const debugPivotTotals = new Array(pivotsLen).fill(0);
-  data.forEach((d) => {
+  for (let idx = 0; idx < data.length; idx++) {
+    const d = data[idx];
     if (visibility[d.idx] === NODE_VISIBLE) {
-      // debugTipsSeen++;
       const category = assignCategory(colorScale, categories, nodes[d.idx], colorBy, isGenotype);
+      const row = matrix.get(category);
+      const values = d.values;
       for (let i = 0; i < pivotsLen; i++) {
-        matrix.get(category)[i] += d.values[i];
-        debugPivotTotals[i] += d.values[i];
-        // if (i === pivotsLen - 1 && d.values[i] !== 0) {
-        //   console.log("Pivot", frequencies.pivots[i], "strain", tree.nodes[d.idx].strain, "(clade #", tree.nodes[d.idx].strain, ") carried frequency of", d.values[i]);
-        // }
+        const v = values[i];
+        row[i] += v;
+        debugPivotTotals[i] += v;
       }
     }
-  });
+  }
 
   if (normalizeFrequencies) {
     const minVal = 1e-7;
-    for (const [cat] of matrix) {
-      debugPivotTotals.forEach((norm, i) => {
-        if (norm > minVal) {
-          matrix.get(cat)[i] /= norm;
-        } else {
-          matrix.get(cat)[i] = 0.0;
-        }
-      });
+    for (const [, row] of matrix) {
+      for (let i = 0; i < pivotsLen; i++) {
+        const norm = debugPivotTotals[i];
+        row[i] = norm > minVal ? row[i] / norm : 0.0;
+      }
     }
   }
 

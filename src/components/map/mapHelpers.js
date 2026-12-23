@@ -21,6 +21,8 @@ export const pathStringGenerator = line()
   .y((d) => { return d.y; })
   .curve(curveBasis);
 
+const arcGenerator = arc();
+
 const extractLineSegmentForAnimationEffect = (
   numDateMin,
   numDateMax,
@@ -127,12 +129,77 @@ const extractLineSegmentForAnimationEffect = (
 
 const createArcsFromDemes = (demeData) => {
   const individualArcs = [];
-  demeData.forEach((demeInfo) => {
-    demeInfo.arcs.forEach((slice) => {
-      individualArcs.push(slice);
-    });
-  });
+  for (let i = 0; i < demeData.length; i++) {
+    const arcs = demeData[i].arcs;
+    for (let j = 0; j < arcs.length; j++) {
+      const slice = arcs[j];
+      /* Omit empty slices (_count === 0) so we don't mount thousands of zero-area <path> nodes */
+      if (slice._count > 0) {
+        individualArcs.push(slice);
+      }
+    }
+  }
   return individualArcs;
+};
+
+const renderPieSlices = (d3elems, demeData, demeRadiusFn) => {
+  const individualArcs = createArcsFromDemes(demeData);
+  for (let i = 0; i < individualArcs.length; i++) {
+    const a = individualArcs[i];
+    a.outerRadius = demeRadiusFn(demeData[a.demeDataIdx].count);
+  }
+  d3elems.demeData = demeData;
+  d3elems.demes = d3elems.demesGroup
+    .selectAll("path")
+    .data(individualArcs, (d) => `${d.demeDataIdx}_${d.name}`)
+    .join(
+      (enter) => enter.append("path")
+        .attr("d", (d) => arcGenerator(d))
+        .style("fill-opacity", DEME_FILL_OPACITY)
+        .style("fill", (d) => d.color)
+        .style("stroke-opacity", DEME_STROKE_OPACITY)
+        .style("stroke", (d) => d.color)
+        .style("pointer-events", "all")
+        .attr("transform", (d) =>
+          "translate(" + demeData[d.demeDataIdx].coords.x + "," + demeData[d.demeDataIdx].coords.y + ")"
+        )
+        .on("mouseover", (d) => { /* `d` is the individual arc (slice) being hovered */
+          const curDemeData = d3elems.demeData;
+          d3elems.dispatch(updateTipRadii({geoFilter: [d3elems.geoResolution, curDemeData[d.demeDataIdx].name]}));
+          /* dim other demes' arcs; within the hovered deme emphasise the hovered
+             arc and leave its sibling arcs at the resting opacity */
+          d3elems.demes
+            .style("fill-opacity", (a) => {
+              if (a === d) return DEME_EMPHASIS_OPACITY;
+              return a.demeDataIdx === d.demeDataIdx ? DEME_FILL_OPACITY : DEME_DIMMED_OPACITY;
+            })
+            .style("stroke-opacity", (a) => {
+              if (a === d) return DEME_EMPHASIS_OPACITY;
+              return a.demeDataIdx === d.demeDataIdx ? DEME_STROKE_OPACITY : DEME_DIMMED_OPACITY;
+            });
+          d3elems.handleHover({
+            demeName: curDemeData[d.demeDataIdx].name,
+            demeCount: curDemeData[d.demeDataIdx].count,
+            arcName: d.name,
+            arcCount: d._count,
+            x: d3event.clientX,
+            y: d3event.clientY
+          });
+        })
+        .on("mouseout", () => {
+          d3elems.dispatch(updateTipRadii());
+          d3elems.demes.style("fill-opacity", DEME_FILL_OPACITY).style("stroke-opacity", DEME_STROKE_OPACITY);
+          d3elems.handleHover(null);
+        }),
+      (update) => update
+        .attr("d", (d) => arcGenerator(d))
+        .style("fill", (d) => d.color)
+        .style("stroke", (d) => d.color)
+        .attr("transform", (d) =>
+          "translate(" + demeData[d.demeDataIdx].coords.x + "," + demeData[d.demeDataIdx].coords.y + ")"
+        ),
+      (exit) => exit.remove()
+    );
 };
 
 export function setupDemeRadius(nodes) {
@@ -153,9 +220,19 @@ export const drawDemesAndTransmissions = (
   dispatch,
   handleHover /* (hoverInfo|null) => void; sets/clears the map's hover panel */
 ) => {
+  /* Wrap transmissions & demes in a single overlay <g> so tearing down the map
+   * removes 1 DOM node instead of thousands of individual paths. */
+  const overlay = g.append("g").attr("class", "mapOverlay");
+  const transmissionsGroup = overlay.append("g")
+    .attr("class", "mapTransmissions")
+    .attr("fill", "none")
+    .attr("stroke-opacity", 0.6)
+    .attr("stroke-linecap", "round")
+    .attr("stroke-width", 1);
+  const demesGroup = overlay.append("g").attr("class", "mapDemes");
 
   // add transmission lines
-  const transmissions = g.selectAll("transmissions")
+  const transmissions = transmissionsGroup.selectAll("path")
     .data(transmissionData)
     .enter()
     .append("path") /* instead of appending a geodesic path from the leaflet plugin data, we now draw a line directly between two points */
@@ -174,74 +251,29 @@ export const drawDemesAndTransmissions = (
         )
       );
     })
-    .attr("fill", "none")
-    .attr("stroke-opacity", 0.6)
-    .attr("stroke-linecap", "round")
-    .attr("stroke", (d) => { return d.color; })
-    .attr("stroke-width", 1);
-  
-  let demes;
+    .attr("stroke", (d) => { return d.color; });
+
+  const d3elems = {
+    overlay,
+    demesGroup,
+    transmissionsGroup,
+    demes: null,
+    transmissions,
+    demeData,
+    dispatch,
+    geoResolution,
+    handleHover
+  };
+
   // determine whether to draw pieChart or not (sensible for categorical data)
   if (pieChart) {
-    /* each datapoint in `demeData` contains `arcs` which comprise n individual "slices"
-     * we need to create an array of all of these slices for d3 to render
-     */
-    const individualArcs = createArcsFromDemes(demeData);
-
-    /* add `outerRadius` to all slices */
-    // TODO - move this to initial arc creation in setupDemeData as it's only ever done once
-    individualArcs.forEach((a) => {
-      a.outerRadius = demeRadiusFn(demeData[a.demeDataIdx].count);
-    });
-
-    demes = g.selectAll('demes') // add individual arcs ("slices") to this selection
-      .data(individualArcs)
-      .enter().append("path")
-      .attr("d", (d) => arc()(d))
-      /* following calls are (almost) the same for pie charts & circles */
-      .style("stroke", "none")
-      .style("fill-opacity", DEME_FILL_OPACITY)
-      .style("fill", (d) => { return d.color; })
-      .style("stroke-opacity", DEME_STROKE_OPACITY)
-      .style("stroke", (d) => { return d.color; })
-      .style("pointer-events", "all")
-      .attr("transform", (d) =>
-        "translate(" + demeData[d.demeDataIdx].coords.x + "," + demeData[d.demeDataIdx].coords.y + ")"
-      )
-      .on("mouseover", (d) => { /* `d` is the individual arc (slice) being hovered */
-        dispatch(updateTipRadii({geoFilter: [geoResolution, demeData[d.demeDataIdx].name]}));
-        /* dim other demes' arcs; within the hovered deme emphasise the hovered
-           arc and leave its sibling arcs at the resting opacity */
-        demes
-          .style("fill-opacity", (a) => {
-            if (a === d) return DEME_EMPHASIS_OPACITY;
-            return a.demeDataIdx === d.demeDataIdx ? DEME_FILL_OPACITY : DEME_DIMMED_OPACITY;
-          })
-          .style("stroke-opacity", (a) => {
-            if (a === d) return DEME_EMPHASIS_OPACITY;
-            return a.demeDataIdx === d.demeDataIdx ? DEME_STROKE_OPACITY : DEME_DIMMED_OPACITY;
-          });
-        handleHover({
-          demeName: demeData[d.demeDataIdx].name,
-          demeCount: demeData[d.demeDataIdx].count,
-          arcName: d.name,
-          arcCount: d._count,
-          x: d3event.clientX,
-          y: d3event.clientY
-        });
-      })
-      .on("mouseout", () => {
-        dispatch(updateTipRadii());
-        demes.style("fill-opacity", DEME_FILL_OPACITY).style("stroke-opacity", DEME_STROKE_OPACITY);
-        handleHover(null);
-      });
+    renderPieSlices(d3elems, demeData, demeRadiusFn);
   } else {
-    demes = g.selectAll("demes") // add deme circles to this selection
+    const demes = demesGroup.selectAll("circle") // add deme circles to this selection
       .data(demeData)
       .enter().append("circle")
       .attr("r", (d) => demeRadiusFn(d.count))
       /* following calls are (almost) the same for pie charts & circles */
-      .style("stroke", "none")
       .style("fill-opacity", DEME_FILL_OPACITY)
       .style("fill", (d) => { return d.color; })
       .style("stroke-opacity", DEME_STROKE_OPACITY)
@@ -261,13 +293,10 @@ export const drawDemesAndTransmissions = (
         demes.style("fill-opacity", DEME_FILL_OPACITY).style("stroke-opacity", DEME_STROKE_OPACITY);
         handleHover(null);
       });
+    d3elems.demes = demes;
   }
 
-  return {
-    demes,
-    transmissions
-  };
-
+  return d3elems;
 };
 
 export const updateOnMoveEnd = (demeData, transmissionData, d3elems, numDateMin, numDateMax, pieChart) => {
@@ -276,18 +305,15 @@ export const updateOnMoveEnd = (demeData, transmissionData, d3elems, numDateMin,
 
   /* move the pie charts differently to the color-blended circles */
   if (pieChart) {
-    const individualArcs = createArcsFromDemes(demeData);
+    d3elems.demeData = demeData;
     d3elems.demes
-      .data(individualArcs)
       .attr("transform", (d) =>
-        /* copied from above. TODO. */
         "translate(" + demeData[d.demeDataIdx].coords.x + "," + demeData[d.demeDataIdx].coords.y + ")"
       );
   } else {
     d3elems.demes
       .data(demeData)
       .attr("transform", (d) =>
-        /* copied from above. TODO. */
         "translate(" + d.coords.x + "," + d.coords.y + ")"
       );
   }
@@ -327,17 +353,7 @@ export const updateVisibility = (
   }
 
   if (pieChart) {
-    const individualArcs = createArcsFromDemes(demeData);
-    /* add `outerRadius` to all slices */
-    // TODO - move this to initial arc creation in setupDemeData as it's only ever done once
-    individualArcs.forEach((a) => {
-      a.outerRadius = demeRadiusFn(demeData[a.demeDataIdx].count);
-    });
-    d3elems.demes
-      .data(individualArcs)
-      .attr("d", (d) => arc()(d))
-      .style("fill", (d) => { return d.color; })
-      .style("stroke", (d) => { return d.color; });
+    renderPieSlices(d3elems, demeData, demeRadiusFn);
   } else {
     /* for colour blended circles we just have to update the colours & size (radius) */
     d3elems.demes

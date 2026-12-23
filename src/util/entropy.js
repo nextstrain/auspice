@@ -1,17 +1,6 @@
 import { genotypeColors, NODE_VISIBLE, nucleotide_gene } from "./globals";
 import { timerStart, timerEnd } from "./perf";
 
-/**
- * Get mutations on node. Returns false if mutations not set.
- * @param {object} n node
- */
-const getNodeMutations = (n) => {
-  if (n.branch_attrs && n.branch_attrs.mutations && Object.keys(n.branch_attrs.mutations).length) {
-    return n.branch_attrs.mutations;
-  }
-  return false;
-};
-
 export function parseMutation(m) {
   const pos = parseInt(m.slice(1, m.length - 1), 10);
   const from = m.slice(0, 1);
@@ -24,17 +13,25 @@ const calcMutationCounts = (nodes, visibility, selectedCds) => {
   const sparse = [];
   const cdsName = isAA ? selectedCds.name : nucleotide_gene;
 
-  nodes.forEach((n) => {
-    if (visibility[n.arrayIdx] !== NODE_VISIBLE || n.node_attrs?.hidden === "always") {return;}
-    const mutations = getNodeMutations(n);
-    mutations?.[cdsName]?.forEach((m) => {
-      const {from, to, pos} = parseMutation(m);
+  for (let idx = 0; idx < nodes.length; idx++) {
+    const n = nodes[idx];
+    if (visibility[n.arrayIdx] !== NODE_VISIBLE || n.node_attrs?.hidden === "always") {
+      continue;
+    }
+    const muts = n.branch_attrs?.mutations?.[cdsName];
+    if (!muts) {continue;}
+    for (let k = 0; k < muts.length; k++) {
+      const m = muts[k];
+      const len = m.length;
+      const from = m[0];
+      const to = m[len - 1];
       if (validMutation(from, to, isAA)) {
+        const pos = parseInt(m.slice(1, len - 1), 10);
         // eslint-disable-next-line @typescript-eslint/no-unused-expressions
         sparse[pos] ? sparse[pos]++ : sparse[pos] = 1;
       }
-    });
-  });
+    }
+  }
   const counts = [];
   let j = 0; /* length of the counts array */
   let m = 0; /* maximum observed count */
@@ -55,49 +52,111 @@ const calcEntropy = (nodes, visibility, selectedCds) => {
   /* anc_state: the ancestral (root) nuc/aa for each position, known once we see the 1st mutation */
   const anc_state = {};
   const counts = {}; /* for each position keep a dict of nuc/aa -> observed counts */
-  let visibleTips = 0; /* simple counter */
 
-  const recurse = (node, state) => {
-    /* state is a dict of position -> nuc/aa observed on branches leading to the parent of this node.
-    We update it by scanning the mutations observed on the branch leading to this node,
-    and also update the ancestral states for any positions if not already known */
-    const mutations = getNodeMutations(node);
-    mutations?.[name]?.forEach((mutation) => {
-      const pos = parseInt(mutation.slice(1, mutation.length - 1), 10);
-      const A = mutation.slice(0, 1);
-      const B = mutation.slice(mutation.length - 1, mutation.length);
-      if (!validMutation(A, B, isAA)) return;
-      if (!anc_state[pos]) {
-        anc_state[pos] = A;
-      }
-      state[pos] = B;
-    });
-    /**
-     * If there are children, copy the state & recurse into that node.
-     * If it's a (visible) tip then use the state (which represents all mutations
-     * between the root and this node) to increment counts[pos][nuc/aa]
-     */
+  /* Precompute visible terminal tip count per subtree in one O(N) post-order pass.
+   * This lets us accumulate per-site residue counts in O(N + total mutations) during
+   * a single backtracking DFS instead of cloning the full mutation state at every node. */
+  const subVisTips = new Uint32Array(nodes.length);
+  const postOrder = [];
+  const orderStack = [nodes[0]];
+  while (orderStack.length) {
+    const node = orderStack.pop();
+    postOrder.push(node);
     if (node.hasChildren) {
-      for (const child of node.children) {
-        /* visit child nodes, passing each a _copy_ of the state so it can diverge */
-        recurse(child, Object.assign({}, state));
+      const children = node.children;
+      for (let i = children.length - 1; i >= 0; i--) {
+        orderStack.push(children[i]);
       }
+    }
+  }
+  for (let i = postOrder.length - 1; i >= 0; i--) {
+    const node = postOrder[i];
+    if (node.hasChildren) {
+      let sum = 0;
+      const children = node.children;
+      for (let j = 0; j < children.length; j++) {
+        sum += subVisTips[children[j].arrayIdx];
+      }
+      subVisTips[node.arrayIdx] = sum;
     } else if (visibility[node.arrayIdx] === NODE_VISIBLE) {
-      visibleTips++;
-      for (const [pos, nuc_aa] of Object.entries(state)) {
-        if (!counts[pos]) {
-          counts[pos] = {};
-          counts[pos][nuc_aa] = 1;
-        } else if (!counts[pos][nuc_aa]) {
-          counts[pos][nuc_aa] = 1;
-        } else {
-          counts[pos][nuc_aa]++;
+      subVisTips[node.arrayIdx] = 1;
+    }
+  }
+  const visibleTips = subVisTips[nodes[0].arrayIdx];
+
+  /* Single mutable state dict with an undo stack (push on branch entry, restore on exit).
+   * When a branch with `tipDelta` visible descendant tips mutates `pos` from `prev` -> `B`,
+   * all `tipDelta` tips under this branch move from `prev` (or unobserved/ancestral if undefined)
+   * to `B` until a descendant branch overrides `pos` again. */
+  const state = {};
+  const undoPos = [];
+  const undoPrev = [];
+  const dfsNodes = [nodes[0]];
+  const dfsUndoMarks = [-1]; // >= 0 marks a backtrack frame to restore undo stack down to that length
+
+  while (dfsNodes.length) {
+    const mark = dfsUndoMarks.pop();
+    if (mark >= 0) {
+      dfsNodes.pop();
+      for (let k = undoPos.length - 1; k >= mark; k--) {
+        state[undoPos[k]] = undoPrev[k];
+      }
+      undoPos.length = mark;
+      undoPrev.length = mark;
+      continue;
+    }
+
+    const node = dfsNodes.pop();
+    const undoStart = undoPos.length;
+    const tipDelta = subVisTips[node.arrayIdx];
+    const muts = node.branch_attrs?.mutations?.[name];
+    if (muts) {
+      for (let k = 0; k < muts.length; k++) {
+        const mutation = muts[k];
+        const len = mutation.length;
+        const A = mutation[0];
+        const B = mutation[len - 1];
+        if (!validMutation(A, B, isAA)) continue;
+        const pos = parseInt(mutation.slice(1, len - 1), 10);
+        if (!anc_state[pos]) {
+          anc_state[pos] = A;
+        }
+        const prev = state[pos];
+        undoPos.push(pos);
+        undoPrev.push(prev);
+        state[pos] = B;
+        if (tipDelta > 0) {
+          let posCounts = counts[pos];
+          if (!posCounts) {
+            posCounts = {};
+            counts[pos] = posCounts;
+          }
+          if (prev !== undefined) {
+            posCounts[prev] -= tipDelta;
+          }
+          posCounts[B] = (posCounts[B] || 0) + tipDelta;
         }
       }
     }
-  };
-  /* begin the recursion at the root (nodes[0]) with empty state (i.e. zero mutations observed) */
-  recurse(nodes[0], {});
+
+    if (node.hasChildren) {
+      if (undoPos.length > undoStart) {
+        dfsNodes.push(null);
+        dfsUndoMarks.push(undoStart);
+      }
+      const children = node.children;
+      for (let i = children.length - 1; i >= 0; i--) {
+        dfsNodes.push(children[i]);
+        dfsUndoMarks.push(-1);
+      }
+    } else if (undoPos.length > undoStart) {
+      for (let k = undoPos.length - 1; k >= undoStart; k--) {
+        state[undoPos[k]] = undoPrev[k];
+      }
+      undoPos.length = undoStart;
+      undoPrev.length = undoStart;
+    }
+  }
 
   /**
    * For each position where we have observed a mutation (anywhere), there may well be tips which
@@ -108,21 +167,21 @@ const calcEntropy = (nodes, visibility, selectedCds) => {
   let m = 0; /* maximum observed entropy value */
   let i = 0; /* length of the entropy array */
   for (const position of Object.keys(counts)) {
+    const posCounts = counts[position];
     let nObserved = 0; /* number of tips with directly observed nuc_aa (at this position) */
-    for (const observedCount of Object.values(counts[position])) {
+    for (const observedCount of Object.values(posCounts)) {
       nObserved += observedCount;
     }
+    if (nObserved === 0) continue;
     const nUnobserved = visibleTips - nObserved;
     if (nUnobserved > 0) {
-      if (counts[position][anc_state[position]]) {
-        counts[position][anc_state[position]] += nUnobserved;
-      } else {
-        counts[position][anc_state[position]] = nUnobserved;
-      }
+      const anc = anc_state[position];
+      posCounts[anc] = (posCounts[anc] || 0) + nUnobserved;
     }
 
     let s = 0; /* shannon entropy */
-    for (const count of Object.values(counts[position])) {
+    for (const count of Object.values(posCounts)) {
+      if (count <= 0) continue;
       const a = count / visibleTips;
       s += (-1 * a * Math.log(a));
     }

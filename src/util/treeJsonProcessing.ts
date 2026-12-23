@@ -39,9 +39,15 @@ const processNodes = (nodes: ReduxNode[]): {
     }
     nodeNamesSeen.add(d.name);
 
-    for (const [attrKey, attrValue] of Object.entries(d.node_attrs || {})) {
-      if (typeof attrValue === 'object' && 'value' in attrValue) {
-        nodeAttrKeys.add(attrKey)
+    const attrs = d.node_attrs;
+    if (attrs) {
+      for (const attrKey in attrs) {
+        if (!nodeAttrKeys.has(attrKey)) {
+          const attrValue = attrs[attrKey];
+          if (typeof attrValue === 'object' && attrValue !== null && 'value' in attrValue) {
+            nodeAttrKeys.add(attrKey);
+          }
+        }
       }
     }
 
@@ -95,13 +101,10 @@ const makeSubtreeRootNode = (
 const flattenTree = (
   /** deserialized JSON root to begin traversal */
   root: ReduxNode,
-): ReduxNode[] => {
-  const stack: ReduxNode[] = [];
-
-  /** final array of nodes in order with no dups */
-  const array: ReduxNode[] = [];
-
-  stack.push(root);
+  /** target array to append into (avoids spread-argument stack overflow on large trees) */
+  array: ReduxNode[],
+): void => {
+  const stack: ReduxNode[] = [root];
   while (stack.length !== 0) {
     const node = stack.pop();
     const div: unknown = node.node_attrs?.div;
@@ -117,7 +120,6 @@ const flattenTree = (
       }
     }
   }
-  return array;
 };
 
 /**
@@ -167,29 +169,33 @@ const addParentInfo = (nodes: ReduxNode[]): void => {
  */
 const collectObservedMutations = (nodesArray: ReduxNode[]): Mutations => {
   const mutations: Mutations = {};
-  nodesArray.forEach((n) => {
-    if (!n.branch_attrs || !n.branch_attrs.mutations) return;
-    Object.entries(n.branch_attrs.mutations).forEach(([gene, muts]) => {
-      muts.forEach((mut) => {
+  for (let i = 0; i < nodesArray.length; i++) {
+    const branchMuts = nodesArray[i].branch_attrs?.mutations;
+    if (!branchMuts) continue;
+    for (const gene in branchMuts) {
+      const muts = branchMuts[gene];
+      for (let j = 0; j < muts.length; j++) {
+        const key = `${gene}:${muts[j]}`;
         // eslint-disable-next-line @typescript-eslint/no-unused-expressions
-        mutations[`${gene}:${mut}`] ? mutations[`${gene}:${mut}`]++ : (mutations[`${gene}:${mut}`] = 1);
-      });
-    });
-  });
+        mutations[key] ? mutations[key]++ : (mutations[key] = 1);
+      }
+    }
+  }
   return mutations;
 };
 
 export const treeJsonToState = (treeJSON): TreeState => {
   timerStart("treeJsonToState");
   const trees = Array.isArray(treeJSON) ? treeJSON : [treeJSON];
-  const nodesArray: ReduxNode[] = [];
+  /* Reserve index 0 for __ROOT so we don't have to shift every node with unshift() */
+  const nodesArray: ReduxNode[] = [undefined];
   const subtreeIndicies = [];
   for (const treeRootNode of trees) {
     appendParentsToTree(treeRootNode);
     subtreeIndicies.push(nodesArray.length);
-    nodesArray.push(...flattenTree(treeRootNode));
+    flattenTree(treeRootNode, nodesArray);
   }
-  nodesArray.unshift(makeSubtreeRootNode(nodesArray, subtreeIndicies));
+  nodesArray[0] = makeSubtreeRootNode(nodesArray, subtreeIndicies);
   const {nodeAttrKeys, nodes} = processNodes(nodesArray);
   addParentInfo(nodesArray);
   const vaccines = nodes.filter((d) => {
