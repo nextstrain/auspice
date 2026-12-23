@@ -1,5 +1,8 @@
 # Changelog
 
+## version 3.3.0 - 2026/12/23
+
+
 * **Broad Performance Improvements** A swathe of performance improvements across Auspice's tree rendering, layout calculations, state updates, and companion panels (Footer, Filter, ColorBy, Entropy, and Map).
   These make it feasible to view trees with tens-of-thousands of tips in Auspice
   [#2124](https://github.com/nextstrain/auspice/pull/2124)
