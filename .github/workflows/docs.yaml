@@ -8,6 +8,14 @@ on:
   pull_request:
 
   workflow_dispatch:
+    inputs:
+      run-linkcheck:
+        description: >-
+          Whether the CI workflow should run linkcheck.
+          Default is false since we've had a history of false positives with linkcheck.
+        type: boolean
+        default: false
+        required: false
 
   # Routinely check that we continue to work in the face of external changes.
   schedule:
@@ -20,4 +28,4 @@ jobs:
     with:
       docs-directory: docs/
       environment-file: docs/conda.yml
-      run-linkcheck: ${{ github.event_name == 'schedule' }}
+      run-linkcheck: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run-linkcheck) }}

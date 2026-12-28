@@ -20,7 +20,7 @@ The embed is distributed as two files:
   normally scoped to the element Auspice renders into. See [Styles](#styles).
 
 > This is a different build from the standard Auspice application and from the
-> [build-time client customisations](../customise-client/api.html#client-customisation-api) described elsewhere in these docs.
+> [build-time client customisations](../customise-client/api) described elsewhere in these docs.
 > The embed does no fetching, never touches the host page's URL, and does not
 > read the customisation (`extensions`) mechanism. You hand it already-parsed
 > JSON and it renders it. It is designed to keep its effects on the host page
@@ -174,7 +174,7 @@ interface RenderData {
 }
 ```
 
-`main` is the parsed [v2 dataset JSON](../server/api.html#server-api) — the same object the Auspice app typically fetches via the `/charon/getDataset` API.
+`main` is the parsed [v2 dataset JSON](../server/api) — the same object the Auspice app typically fetches via the `/charon/getDataset` API.
 For embedded usages you must fetch and parse it, and provide this object to the `render` function.
 
 Additional keys are optional sidecars, parsed the same way:
