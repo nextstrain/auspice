@@ -13,6 +13,7 @@ import { DISTANCE } from "../../util/computeDistanceMetric";
 import { dataFont } from "../../globalStyles";
 import { htmlToSvg } from "./domToSvg";
 import { latoFontDefs } from "./embedFont";
+import { buildTreeVectorSvgInner } from "../tree/phyloTree/webgl/svgExport";
 
 export const isPaperURLValid = (d) => {
   return (
@@ -454,6 +455,12 @@ const svgElementToPanel = (el) => {
   const transform = el.getAttribute("transform");
   if (transform) {
     console.warn(`[SVG export] svgElementToPanel: <${el.tagName}> has transform="${transform}", which is dropped with its wrapper tag; the panel may be misaligned`);
+  }
+
+  /* When a PhyloTree is rendered via WebGL2, generate full-vector SVG markup on demand
+   * rather than serializing the empty branch/tip groups of the overlay SVG. */
+  if (el.__phyloTree && el.__phyloTree.useWebGL) {
+    return {x: 0, y: 0, width, height, inner: buildTreeVectorSvgInner(el.__phyloTree)};
   }
 
   /* inner = the element's children serialised individually, so the wrapper tag is excluded */

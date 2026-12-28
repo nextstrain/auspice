@@ -9,7 +9,11 @@ export const calcConfidenceWidth = (el) =>
       el["stroke-width"] * 2;
 
 export const removeConfidence = function removeConfidence(dt) {
+  const wasShowing = this.confidencesInSVG;
   this.confidencesInSVG = false;
+  if (wasShowing && this.useWebGL && this.webglRenderer) {
+    this.webglRenderer.rebuildConfidence(true);
+  }
   if (!("confidenceIntervals" in this.groups)) return;
 
   if (dt) {
@@ -25,6 +29,10 @@ export const removeConfidence = function removeConfidence(dt) {
 
 export const drawConfidence = function drawConfidence(dt) {
   this.confidencesInSVG = true;
+  if (this.useWebGL && this.webglRenderer) {
+    this.webglRenderer.rebuildConfidence(true);
+    return;
+  }
   if (!("confidenceIntervals" in this.groups)) {
     this.groups.confidenceIntervals = this.svg.append("g")
       .attr("id", "confidenceIntervals")
@@ -66,7 +74,7 @@ export const drawSingleCI = function drawSingleCI(selection, opacity) {
   selection.append("path")
     .attr("class", "conf")
     .attr("id", (d) => getDomId("conf", d.n.name))
-    .attr("d", (d) => d.confLine)
+    .attr("d", (d) => d.confLine || (d.conf ? ` M ${d.that.xScale(d.conf[0])},${d.yBase} L ${d.that.xScale(d.conf[1])},${d.yTip}` : ""))
     .attr("stroke", (d) => d.branchStroke || "#888")
     .attr("opacity", opacity)
     .attr("fill", "none")
