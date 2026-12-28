@@ -371,9 +371,9 @@ const Controls = (state: ControlsState = getDefaultControlsState(), action): Con
           display: true
         });
       } else {
+        /* Keep the user's toggle preference so it returns when time is selected again. */
         updatesToState.temporalConfidence = Object.assign({}, state.temporalConfidence, {
-          display: false,
-          on: false
+          display: false
         });
       }
       return Object.assign({}, state, updatesToState);
